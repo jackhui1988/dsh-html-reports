@@ -1,0 +1,61 @@
+---
+name: html-report
+description: Publish a finished analysis as a self-contained HTML report in the Reports tab
+whenToUse: The user asks for a report, dashboard, visual summary or comparison, or the answer is long, table-heavy or benefits from charts and layout
+---
+
+# html-report
+
+Turn a finished analysis into **one self-contained HTML document** and publish it
+with the `html_report` tool, so it is listed in the Web UI 「报告」 (Reports) tab
+and can be reopened later.
+
+## When to use it
+
+- The user asks for 报告 / 报告成 HTML / 分析报告 / dashboard / 可视化总结.
+- The answer is long, comparative, table-heavy, or benefits from charts, sections
+  and print output.
+- The deliverable should outlive the chat and be reopened later.
+
+Skip it for short answers, code edits, plain explanations, or when the user asked
+for Markdown.
+
+## Workflow
+
+1. Decide the structure first: title, TL;DR, key metrics, tables, charts,
+   sections, footnotes and sources.
+2. Write exactly one complete HTML document: `<!doctype html>`, `<html lang>`,
+   `<meta charset="utf-8">`, `<meta name="viewport">`, inline `<style>`, inline
+   `<script>` only if needed, and inline SVG or `data:` images.
+3. Call `html_report` with `{ title, summary, html }`. The tool writes
+   `<reportsDir>/<slug>.html`, updates the index, and returns
+   `{ rel, url, path, size, created }`.
+4. Reply with a Markdown link to the returned `url` and mention that the report
+   is also listed in the 报告 tab.
+5. To revise a report, call `html_report` again with the same title
+   (overwrite defaults to true). Use `filename` when the title should not drive
+   the file name.
+
+## Quality bar
+
+- **Self-contained**: inline CSS, inline SVG, `data:` images. No CDN, no fonts,
+  no trackers, no network calls (the preview blocks them by default).
+- **Readable**: system font stack, comfortable line height, max width for prose,
+  monospace only for code or numbers.
+- **Structured**: TL;DR box at the top, a table of contents for long reports,
+  `<h2>` sections, a sources/notes block at the end.
+- **Tables**: `<th scope>`, right-aligned numbers, units in the header, no
+  invented figures; say where each number came from.
+- **Charts**: hand-written SVG or a tiny inline script; label axes and units;
+  no external chart library.
+- **Print**: add an `@media print` block (page breaks between sections, hide
+  navigation).
+- **Themes**: support `prefers-color-scheme: dark` with CSS variables.
+- **Security**: no cookies, no localStorage of secrets, no external beacons,
+  no `window.parent` access (the preview is sandboxed).
+
+## Tools
+
+- `html_report { title, html, summary?, filename?, overwrite? }` publishes one report.
+- `html_report_list { archived?, limit? }` lists reports, newest first.
+- `html_report_archive { rel, archived? }` archives or restores a report.

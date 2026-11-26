@@ -1,0 +1,18 @@
+# dsh-html-reports mount row.
+#
+# Installed as a bundle (the profile's `dsh.profile.bundles` list) this row is
+# inserted automatically. To point the plugin at another directory, override
+# the row's config in the profile layer:
+#
+#   - id: html-reports
+#     config:
+#       reportsDir: /data/projects/web_report
+#
+# Config keys:
+#   reportsDir           directory scanned for *.html/*.htm (default: $DSH_HOME/html-reports)
+#   maxBytes             largest accepted html_report payload (default 8 MiB)
+#   allowExternalAssets  true lets previewed pages load remote CSS/JS/images
+#                        (default false: self-contained pages only)
+- insert:
+    - id: html-reports
+      name: dsh-html-reports

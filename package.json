@@ -1,0 +1,62 @@
+{
+  "name": "dsh-html-reports",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness plugin: a Reports tab that lists HTML files from a configurable folder, previews them safely, and lets the model publish self-contained HTML reports with one tool.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "html",
+    "report",
+    "artifacts",
+    "dashboard"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "jackhui1988",
+  "homepage": "https://github.com/jackhui1988/dsh-html-reports",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jackhui1988/dsh-html-reports.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jackhui1988/dsh-html-reports/issues"
+  },
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./lib/store": "./lib/store.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "skills",
+    "locale",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

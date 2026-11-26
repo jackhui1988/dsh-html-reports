@@ -1,0 +1,344 @@
+/**
+ * dsh-html-reports: host half.
+ *
+ * Registers three model tools (`html_report`, `html_report_list`,
+ * `html_report_archive`), the authenticated-by-origin HTTP routes the Web UI
+ * uses (`/html-reports/list`, `/html-reports/archive`, `/html-reports/view`),
+ * a system-prompt section, and the bundled `html-report` skill.
+ *
+ * The plugin has no runtime dependencies: it imports Node built-ins plus its
+ * own `lib/store.js`, so a plain `link:` install needs no build step.
+ */
+import { readFileSync } from 'node:fs'
+
+import {
+  listReports,
+  putReport,
+  readReportFile,
+  resolveReportsDir,
+  setArchived,
+} from './lib/store.js'
+
+export const name = 'dsh-html-reports'
+
+export { resolveReportsDir } from './lib/store.js'
+
+const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
+const SKILL_URL = new URL('./skills/html-report/SKILL.md', import.meta.url)
+
+/**
+ * Resolve plugin config into the values the host half uses.
+ * @param {Record<string, unknown>} config
+ */
+function readOptions(config = {}) {
+  const maxBytes = Number.isFinite(config.maxBytes) ? Number(config.maxBytes) : DEFAULT_MAX_BYTES
+  return {
+    dir: resolveReportsDir(config.reportsDir),
+    maxBytes,
+    allowExternalAssets: config.allowExternalAssets === true,
+  }
+}
+
+function contentSecurityPolicy(allowExternalAssets) {
+  const sandbox = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+  const assets = allowExternalAssets
+    ? "default-src https: http: data: blob:; img-src * data: blob:; media-src * data: blob:; style-src 'unsafe-inline' https: http:; script-src 'unsafe-inline' 'unsafe-eval' https: http:; font-src * data:; connect-src *"
+    : "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'unsafe-eval'; font-src data:; connect-src 'none'"
+  return `${sandbox}; ${assets}; frame-ancestors 'self'`
+}
+
+function sendJson(res, status, value) {
+  const text = JSON.stringify(value)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  })
+  res.end(text)
+}
+
+function fail(res, status, message) {
+  sendJson(res, status, { ok: false, error: message })
+}
+
+async function readJsonBody(req, limit = 1024 * 1024) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) throw Object.assign(new Error('request body too large'), { status: 413 })
+    chunks.push(chunk)
+  }
+  const text = Buffer.concat(chunks).toString('utf8').trim()
+  if (text === '') return {}
+  try {
+    const value = JSON.parse(text)
+    return value !== null && typeof value === 'object' ? value : {}
+  } catch {
+    throw Object.assign(new Error('invalid JSON body'), { status: 400 })
+  }
+}
+
+function statusOf(error) {
+  return typeof error?.status === 'number' ? error.status : 500
+}
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function textOf(value) {
+  return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+}
+
+function sessionIdOf(exec) {
+  const id = exec?.agent?.id ?? exec?.agent?.session?.id
+  return typeof id === 'string' ? id : ''
+}
+
+/** Build the three tool definitions bound to one reports directory. */
+export function createTools(options) {
+  const { dir, maxBytes } = options
+  // The tool runtime accepts a JSON Schema subset: an object root with no
+  // property constraints is the supported "any JSON object" declaration.
+  const output = {
+    schema: { type: 'object' },
+    render: (_args, value) => textOf(value),
+  }
+
+  const publish = {
+    name: 'html_report',
+    description:
+      'Publish a self-contained HTML report to this deployment\'s Reports tab. Writes a single .html file into the configured reports directory, indexes it (title, summary, timestamp) and returns a relative URL plus the absolute path. Use this for deliverables that benefit from layout, tables or charts (analysis reports, dashboards, comparisons, visual explainers) instead of long chat prose. The file must be one complete HTML document with inline CSS and no external dependencies unless the user asks otherwise.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Report title; also the default file name slug.' },
+        html: { type: 'string', description: 'The complete self-contained HTML document (<!doctype html> ... </html>).' },
+        summary: { type: 'string', description: 'Optional one-line summary shown under the title in the list.' },
+        filename: { type: 'string', description: 'Optional file stem (without .html). Defaults to a slug of the title.' },
+        overwrite: { type: 'boolean', description: 'Overwrite an existing report with the same stem (default true). Pass false to keep both.' },
+      },
+      required: ['title', 'html'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const record = await putReport(dir, {
+        title: args?.title,
+        html: args?.html,
+        summary: args?.summary,
+        filename: args?.filename,
+        overwrite: args?.overwrite,
+        sessionId: sessionIdOf(exec),
+        maxBytes,
+      })
+      return {
+        ok: true,
+        ...record,
+        hint: 'Reply with a Markdown link to `url`; the report is also listed in the Web UI 「报告」 tab.',
+      }
+    },
+  }
+
+  const list = {
+    name: 'html_report_list',
+    description:
+      'List the HTML reports published in this deployment (newest first) with their URLs, sizes and archive state. Use it when the user asks which reports exist or wants to reopen an earlier one.',
+    parameters: {
+      type: 'object',
+      properties: {
+        archived: { type: 'boolean', description: 'true: only archived reports; false: only active ones; omit for all.' },
+        limit: { type: 'number', description: 'Maximum rows to return (default 50, max 200).' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const result = await listReports(dir)
+      let items = result.items
+      if (typeof args?.archived === 'boolean') items = items.filter(item => item.archived === args.archived)
+      const limit = Number.isFinite(args?.limit) ? Math.min(Math.max(Number(args.limit), 1), 200) : 50
+      return {
+        ok: true,
+        dir: result.dir,
+        exists: result.exists,
+        total: items.length,
+        items: items.slice(0, limit).map(item => ({
+          rel: item.rel,
+          title: item.title,
+          summary: item.summary,
+          url: item.url,
+          size: item.size,
+          updatedAt: item.updatedAt,
+          archived: item.archived,
+        })),
+      }
+    },
+  }
+
+  const archive = {
+    name: 'html_report_archive',
+    description:
+      'Archive or restore one HTML report by its relative path (`rel` from html_report_list). Archiving hides it from the active list in the Reports tab; the file stays on disk and can be restored at any time.',
+    parameters: {
+      type: 'object',
+      properties: {
+        rel: { type: 'string', description: 'Report-relative path, e.g. "2026-q3-review.html".' },
+        archived: { type: 'boolean', description: 'true archives (default), false restores.' },
+      },
+      required: ['rel'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const record = await setArchived(dir, args?.rel, args?.archived !== false)
+      return { ok: true, ...record }
+    },
+  }
+
+  return [publish, list, archive]
+}
+
+function systemPromptText(options) {
+  return [
+    `HTML reports (dsh-html-reports): the Web UI has a 「报告」 (Reports) tab that lists HTML files in ${options.dir}.`,
+    'Use the html_report tool to publish a deliverable as one self-contained HTML document; it writes the file, indexes it and returns a relative URL.',
+    'Prefer HTML over long prose for reports, dashboards, comparisons with tables and charts, and visual explainers. Keep it self-contained: inline CSS, inline SVG or data: images, no external network dependencies unless the user asks for them.',
+    'After publishing, reply with a Markdown link to the returned URL and mention that the report is also listed in the 报告 tab.',
+    'Other tools: html_report_list (list existing reports) and html_report_archive (archive or restore one).',
+  ].join('\n')
+}
+
+/** Read and strip the bundled SKILL.md frontmatter. */
+function loadSkill() {
+  try {
+    const raw = readFileSync(SKILL_URL, 'utf8')
+    const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw)
+    if (match === null) {
+      return { name: 'html-report', description: 'Publish an HTML report', content: raw, whenToUse: undefined }
+    }
+    const meta = {}
+    for (const line of match[1].split(/\r?\n/)) {
+      const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+      if (pair !== null) meta[pair[1]] = pair[2].replace(/^['"]|['"]$/g, '').trim()
+    }
+    return {
+      name: meta.name || 'html-report',
+      description: meta.description || 'Publish an HTML report',
+      whenToUse: meta.whenToUse || undefined,
+      content: match[2],
+    }
+  } catch {
+    return {
+      name: 'html-report',
+      description: 'Publish a self-contained HTML report to the Reports tab',
+      content: '',
+      whenToUse: undefined,
+    }
+  }
+}
+
+/**
+ * Mount the plugin.
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {Record<string, unknown>} [config]
+ */
+export function apply(ctx, config) {
+  const options = readOptions(config ?? {})
+
+  ctx.provide('htmlReports', {
+    dir: options.dir,
+    publish: (input) => putReport(options.dir, { ...input, maxBytes: options.maxBytes }),
+    list: () => listReports(options.dir),
+    archive: (rel, archived) => setArchived(options.dir, rel, archived),
+  })
+
+  ctx.inject(['tools'], (inner) => {
+    for (const tool of createTools(options)) {
+      inner.effect(() => inner.tools.register(tool))
+    }
+  })
+
+  ctx.inject(['systemPrompt'], (inner) => {
+    inner.effect(() => inner.systemPrompt.section({
+      name: 'html-reports',
+      order: 70,
+      text: systemPromptText(options),
+    }))
+  })
+
+  ctx.inject(['skills'], (inner) => {
+    const skill = loadSkill()
+    inner.effect(() => inner.skills.register({
+      name: skill.name,
+      description: skill.description,
+      whenToUse: skill.whenToUse,
+      content: skill.content,
+      source: 'runtime',
+    }))
+  })
+
+  ctx.inject(['webServer'], (inner) => {
+    const webServer = inner.webServer
+
+    inner.effect(() => webServer.register({
+      kind: 'exact',
+      path: '/html-reports/list',
+      handler: async (req, res) => {
+        if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
+        try {
+          sendJson(res, 200, await listReports(options.dir))
+        } catch (error) {
+          fail(res, statusOf(error), messageOf(error))
+        }
+      },
+    }))
+
+    inner.effect(() => webServer.register({
+      kind: 'exact',
+      path: '/html-reports/archive',
+      handler: async (req, res) => {
+        if ((req.method ?? 'GET') !== 'POST') return fail(res, 405, 'method not allowed')
+        try {
+          const body = await readJsonBody(req)
+          const record = await setArchived(options.dir, body.rel, body.archived !== false)
+          sendJson(res, 200, { ok: true, ...record })
+        } catch (error) {
+          fail(res, statusOf(error), messageOf(error))
+        }
+      },
+    }))
+
+    inner.effect(() => webServer.register({
+      kind: 'exact',
+      path: '/html-reports/view',
+      handler: async (req, res) => {
+        if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost')
+          const file = await readReportFile(options.dir, url.searchParams.get('rel'))
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Length': file.buffer.length,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'Content-Security-Policy': contentSecurityPolicy(options.allowExternalAssets),
+          })
+          res.end(file.buffer)
+        } catch (error) {
+          const status = statusOf(error)
+          res.writeHead(status, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+          })
+          res.end(status === 404 ? 'report not found' : messageOf(error))
+        }
+      },
+    }))
+  })
+
+  ctx.logger?.info?.(`dsh-html-reports: reports directory ${options.dir}`)
+}

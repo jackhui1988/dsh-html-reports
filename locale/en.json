@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "title": "HTML Reports",
+    "description": "Adds a Reports tab beside the conversation: lists HTML reports from a configurable directory, with archive and preview, plus an html_report tool that publishes self-contained HTML deliverables."
+  },
+  "tab": {
+    "title": "Reports"
+  }
+}

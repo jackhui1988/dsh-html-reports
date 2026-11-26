@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "title": "HTML 报告",
+    "description": "在对话旁增加「报告」标签页：列出可配置目录下的 HTML 报告，支持归档与预览；模型可用 html_report 工具把成果发布成自包含 HTML。"
+  },
+  "tab": {
+    "title": "报告"
+  }
+}

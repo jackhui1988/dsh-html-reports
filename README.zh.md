@@ -1,0 +1,119 @@
+# dsh-html-reports
+
+一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件，把做完的工作变成**能随手翻看的 HTML 报告**：
+
+- 对话旁新增**「报告」标签页**，递归列出**可配置目录**下的 `*.html`（新的在前）；
+- **点一行就在沙箱 iframe 里预览**，也可以「新标签打开」；
+- **归档 / 恢复**报告，不删除任何文件；
+- 模型用 **`html_report`** 工具发布报告，插件自带 **`html-report` 技能**规定什么时候该写成 HTML、以及质量标准；
+- 直接放进目录的手写 HTML 也会自动出现在列表里。
+
+无运行时依赖、无构建步骤：`index.js` 和 `client.js` 就是发布产物。
+
+## 环境要求
+
+- DeepSeek Harness Web GUI（`dsh web`）0.2.x 及以上（实测 0.2.1-rc.2）。
+
+## 安装
+
+用 DSH 自带 CLI 从 GitHub 安装：
+
+```bash
+dsh plugin --profile web add github:jackhui1988/dsh-html-reports
+```
+
+从本地目录安装：
+
+```bash
+dsh plugin --profile web add link:/path/to/dsh-html-reports
+```
+
+然后重启 Web 服务（常见安装是 `~/.local/bin/dsh-web-ensure.sh`，或你平时启动 `dsh web` 的方式）。重启后「报告」标签页出现在 Chat / 轨迹 / OKF 旁边，三个工具和技能在启动时注册。
+
+### 手工接入（不触发 pnpm 重装）
+
+如果 profile 里有很多包内补丁、不想跑依赖重装，可以手工接线：
+
+1. 在 `<DSH_HOME>/profiles/web/package.json` 的 dependencies 里加：
+   `"dsh-html-reports": "link:/path/to/dsh-html-reports"`
+2. 把 `<DSH_HOME>/profiles/web/node_modules/dsh-html-reports` 软链到该目录。
+3. 在 `<DSH_HOME>/profiles/web/cordis.patch.yml` 加一行：
+
+   ```yaml
+   - insert:
+       - id: html-reports
+         name: dsh-html-reports
+         config:
+           reportsDir: /data/projects/web_report
+   ```
+
+4. 重启 Web 服务。
+
+## 配置
+
+```yaml
+- id: html-reports
+  config:
+    reportsDir: /data/projects/web_report   # 默认 $DSH_HOME/html-reports
+    maxBytes: 8388608                        # html_report 接受的单份上限（8 MiB）
+    allowExternalAssets: false               # true 时预览页可加载外网 CSS/JS/图片
+```
+
+`reportsDir` 也读 `HTML_REPORTS_DIR` 环境变量，并展开 `~`、`${HOME}`、`${DSH_HOME}`、`${cwd}`；相对路径按服务进程的工作目录解析。
+
+目录在第一次发布时自动创建；之前标签页会显示解析后的路径。
+
+## 工具
+
+| 工具 | 参数 | 作用 |
+| --- | --- | --- |
+| `html_report` | `title`、`html`、`summary?`、`filename?`、`overwrite?` | 写一份 HTML、登记进索引，返回 `{ rel, url, path, size, created }`。默认覆盖同名文件；`overwrite: false` 则保留两份。 |
+| `html_report_list` | `archived?`、`limit?` | 列出报告（新的在前），带 `url`、大小、时间与归档状态。 |
+| `html_report_archive` | `rel`、`archived?` | 归档（默认 `true`）或恢复；文件始终留在磁盘上。 |
+
+系统提示会让模型在发布后用 Markdown 链接把 `url` 发回来。插件自带的 `html-report` 技能（启动时注册）说明什么时候 HTML 比长段文字更合适，并给出质量要求：单文件自包含、内联 CSS/SVG、不依赖外网、可打印、适配深色模式。
+
+## HTTP 路由
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET /html-reports/list` | 标签页用的 `{ dir, exists, items[] }` |
+| `POST /html-reports/archive` | `{ rel, archived }` 切换索引里的归档标记 |
+| `GET /html-reports/view?rel=…` | 输出一份 HTML 文件 |
+
+路由和 GUI 同源，所以相对链接即可打开。
+
+## 安全
+
+预览的是模型生成的 HTML，所以观看端做了防护：
+
+- 响应带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads`，外加 `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`；
+- iframe 使用同样的 `sandbox` 属性，页面拿到不透明源（opaque origin），碰不到 GUI、cookie 或 harness API；
+- 除非 `allowExternalAssets: true`，外网 CSS/JS/图片/字体/请求一律被 CSP 拦掉；
+- `rel` 路径会做规范化 + realpath 校验，`..` 与软链都逃不出报告目录；
+- 只允许请求 `.html` / `.htm`；发布体积受 `maxBytes` 限制。
+
+归档不会删除文件，只是把 `archivedAt` 写进报告目录内的 `.dsh-html-reports.json`。
+
+## 开发
+
+```bash
+node --test test/*.test.mjs
+```
+
+目录结构：
+
+```
+index.js               宿主半边：配置、路由、工具、系统提示段、技能
+client.js              浏览器半边：「报告」标签页（无构建步骤）
+lib/store.js           文件系统存储（扫描、写入、索引、归档、路径安全）
+skills/html-report/    自带技能
+locale/                插件市场展示用的元数据
+test/                  store 与工具的 node:test 测试
+```
+
+想不安装先试：把 `reportsDir` 指向一个临时目录，用工具发布一份报告，再打开 `/html-reports/list`。
+
+## 许可证
+
+MIT
