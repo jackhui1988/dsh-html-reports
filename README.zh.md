@@ -2,7 +2,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件，把做完的工作变成**能随手翻看的 HTML 报告**：
 
-- 对话旁新增**「报告」标签页**，递归列出**可配置目录**下的 `*.html`（新的在前）；
+- 对话旁新增**「报告」标签页**，递归列出**当前项目**下的 `*.html`（默认 `<工作区>/.dsh-html-reports`，新的在前）；
 - **点一行就在沙箱 iframe 里预览**，也可以「新标签打开」；
 - **归档 / 恢复**报告，不删除任何文件；
 - 模型用 **`html_report`** 工具发布报告，插件自带 **`html-report` 技能**规定什么时候该写成 HTML、以及质量标准；
@@ -51,17 +51,25 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
 
 ## 配置
 
+从 0.1.1 起报告跟着项目走：默认写入并扫描
+`<会话工作区>/.dsh-html-reports`，每个工作区各有一套报告，「报告」标签页
+跟着当前会话的项目走。
+
 ```yaml
 - id: html-reports
   config:
-    reportsDir: /data/projects/web_report   # 默认 $DSH_HOME/html-reports
-    maxBytes: 8388608                        # html_report 接受的单份上限（8 MiB）
-    allowExternalAssets: false               # true 时预览页可加载外网 CSS/JS/图片
+    dirName: .dsh-html-reports    # 项目下的子目录名（默认）
+    # reportsDir: /shared/reports # 可选：所有项目共用一个目录
+    maxBytes: 8388608             # html_report 接受的单份上限（8 MiB）
+    allowExternalAssets: false    # true 时预览页可加载外网 CSS/JS/图片
 ```
 
-`reportsDir` 也读 `HTML_REPORTS_DIR` 环境变量，并展开 `~`、`${HOME}`、`${DSH_HOME}`、`${cwd}`；相对路径按服务进程的工作目录解析。
-
-目录在第一次发布时自动创建；之前标签页会显示解析后的路径。
+- `reportsDir`（或环境变量 `HTML_REPORTS_DIR`）覆盖按项目的默认值，回到所有
+  项目共用一个目录；支持 `~`、`${HOME}`、`${DSH_HOME}`、`${cwd}`，相对路径按
+  服务进程工作目录解析。
+- `dirName` 改每个会话工作区下创建的子目录名。
+- 没有工作区的会话回落到 `$DSH_HOME/html-reports`。
+- 目录在第一次发布时自动创建；之前标签页会显示解析后的路径。
 
 ## 工具
 
@@ -77,9 +85,11 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /html-reports/list` | 标签页用的 `{ dir, exists, items[] }` |
-| `POST /html-reports/archive` | `{ rel, archived }` 切换索引里的归档标记 |
-| `GET /html-reports/view?rel=…` | 输出一份 HTML 文件 |
+| `GET /html-reports/list?session=…` | 标签页用的 `{ dir, exists, items[] }` |
+| `POST /html-reports/archive?session=…` | `{ rel, archived }` 切换索引里的归档标记 |
+| `GET /html-reports/view?rel=…&session=…` | 输出一份 HTML 文件 |
+
+`session` 是会话 id，宿主据此解析该会话的工作区目录；省略时用配置的目录或回落目录。
 
 路由和 GUI 同源，所以相对链接即可打开。
 

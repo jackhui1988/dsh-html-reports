@@ -2,7 +2,7 @@
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that turns finished work into **browsable HTML reports**:
 
-- a **Reports** tab beside the conversation lists every `*.html` file in a **configurable directory** (recursive scan, newest first);
+- a **Reports** tab beside the conversation lists every `*.html` file in the **current project** (default `<workspace>/.dsh-html-reports`, recursively scanned, newest first);
 - **click a row to preview** it in a sandboxed iframe, or open it in a new tab;
 - **archive / restore** reports without deleting anything;
 - the model can publish a report with the **`html_report`** tool, and the bundled **`html-report` skill** tells it when and how;
@@ -51,17 +51,27 @@ If you keep a heavily patched profile and do not want a dependency reinstall, wi
 
 ## Configure
 
+Since 0.1.1 reports belong to the project. By default the plugin writes and
+scans `<session workspace>/.dsh-html-reports`, so every workspace keeps its own
+reports and the Reports tab follows the conversation's project.
+
 ```yaml
 - id: html-reports
   config:
-    reportsDir: /data/projects/web_report   # default: $DSH_HOME/html-reports
-    maxBytes: 8388608                        # largest accepted html_report payload (8 MiB)
-    allowExternalAssets: false               # true lets previews load remote CSS/JS/images
+    dirName: .dsh-html-reports    # project subdirectory (default)
+    # reportsDir: /shared/reports # optional: one shared directory for every project
+    maxBytes: 8388608             # largest accepted html_report payload (8 MiB)
+    allowExternalAssets: false    # true lets previews load remote CSS/JS/images
 ```
 
-`reportsDir` also honours the `HTML_REPORTS_DIR` environment variable, and expands `~`, `${HOME}`, `${DSH_HOME}` and `${cwd}`. Relative paths resolve against the server process working directory.
-
-The directory is created on the first publish; until then the tab shows the resolved path.
+- `reportsDir` (or the `HTML_REPORTS_DIR` environment variable) overrides the
+  per-project default and restores one shared directory. It expands `~`,
+  `${HOME}`, `${DSH_HOME}` and `${cwd}`; relative paths resolve against the
+  server process working directory.
+- `dirName` changes the subdirectory created under each session workspace.
+- A session without a workspace falls back to `$DSH_HOME/html-reports`.
+- The directory is created on the first publish; until then the tab shows the
+  resolved path.
 
 ## Tools
 
@@ -77,9 +87,12 @@ The system prompt tells the model to reply with a Markdown link to the returned 
 
 | Route | Purpose |
 | --- | --- |
-| `GET /html-reports/list` | `{ dir, exists, items[] }` for the tab |
-| `POST /html-reports/archive` | `{ rel, archived }` toggles the index flag |
-| `GET /html-reports/view?rel=…` | Serves one HTML file |
+| `GET /html-reports/list?session=…` | `{ dir, exists, items[] }` for the tab |
+| `POST /html-reports/archive?session=…` | `{ rel, archived }` toggles the index flag |
+| `GET /html-reports/view?rel=…&session=…` | Serves one HTML file |
+
+`session` is the conversation id; the host resolves its workspace to the
+per-project directory. Omit it to use the configured/fallback directory.
 
 Routes live on the same origin as the GUI, so a relative link is enough.
 

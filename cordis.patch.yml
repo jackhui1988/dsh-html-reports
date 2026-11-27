@@ -9,10 +9,14 @@
 #       reportsDir: /data/projects/web_report
 #
 # Config keys:
-#   reportsDir           directory scanned for *.html/*.htm (default: $DSH_HOME/html-reports)
+#   reportsDir           explicit shared directory (overrides the per-project default)
+#   dirName              project subdirectory name (default: .dsh-html-reports)
 #   maxBytes             largest accepted html_report payload (default 8 MiB)
 #   allowExternalAssets  true lets previewed pages load remote CSS/JS/images
 #                        (default false: self-contained pages only)
+#
+# Since 0.1.1 the default is per project: <session cwd>/<dirName>, so each
+# workspace keeps its own reports and the 「报告」 tab follows the conversation.
 - insert:
     - id: html-reports
       name: dsh-html-reports

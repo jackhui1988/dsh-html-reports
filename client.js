@@ -20,7 +20,8 @@ window.__ModuleLoader__.load({
     let t = (key) => key
     const LIST_URL = '/html-reports/list'
     const ARCHIVE_URL = '/html-reports/archive'
-    const viewUrl = (rel) => `/html-reports/view?rel=${encodeURIComponent(rel)}`
+    const sessionQuery = (sessionId) => (typeof sessionId === 'string' && sessionId !== '' ? `&session=${encodeURIComponent(sessionId)}` : '')
+    const viewUrl = (rel, sessionId) => `/html-reports/view?rel=${encodeURIComponent(rel)}${sessionQuery(sessionId)}`
 
     const zh = {
       'tab.title': '报告',
@@ -235,13 +236,14 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function useReports() {
+    function useReports(sessionId) {
       const [state, setState] = useState({ loading: true, error: null, dir: '', exists: true, items: [] })
 
       const load = useCallback(async () => {
         setState(previous => ({ ...previous, loading: true, error: null }))
         try {
-          const response = await fetch(LIST_URL, { cache: 'no-store', credentials: 'same-origin' })
+          const query = typeof sessionId === 'string' && sessionId !== '' ? `?session=${encodeURIComponent(sessionId)}` : ''
+          const response = await fetch(`${LIST_URL}${query}`, { cache: 'no-store', credentials: 'same-origin' })
           if (!response.ok) throw new Error(`HTTP ${response.status}`)
           const data = await response.json()
           setState({
@@ -256,11 +258,11 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      useEffect(() => { void load() }, [load])
+      useEffect(() => { void load() }, [load, sessionId])
       return { state, load }
     }
 
-    function ReportRow({ item, selected, busy, onSelect, onToggleArchive, t }) {
+    function ReportRow({ item, selected, busy, sessionId, onSelect, onToggleArchive, t }) {
       const meta = [formatDate(item.updatedAt), formatSize(item.size)].filter(Boolean).join('  ·  ')
       return h('div', {
         role: 'button',
@@ -282,7 +284,7 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.rowMeta }, meta),
         h('div', { style: { ...styles.rowMeta, display: 'flex', gap: '8px', marginTop: '2px' } },
           h('a', {
-            href: viewUrl(item.rel),
+            href: viewUrl(item.rel, sessionId),
             target: '_blank',
             rel: 'noreferrer noopener',
             style: { color: 'inherit', textDecoration: 'underline', opacity: 0.9 },
@@ -300,8 +302,9 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ReportsView() {
-      const { state, load } = useReports()
+    function ReportsView(props) {
+      const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
+      const { state, load } = useReports(sessionId)
       const [mode, setMode] = useState('active')
       const [query, setQuery] = useState('')
       const [selectedRel, setSelectedRel] = useState(null)
@@ -327,7 +330,8 @@ window.__ModuleLoader__.load({
         setBusy(item.rel)
         setNotice(null)
         try {
-          const response = await fetch(ARCHIVE_URL, {
+          const query = sessionId === '' ? '' : `?session=${encodeURIComponent(sessionId)}`
+          const response = await fetch(`${ARCHIVE_URL}${query}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
@@ -389,6 +393,7 @@ window.__ModuleLoader__.load({
               item,
               selected: selected !== null && selected.rel === item.rel,
               busy,
+              sessionId,
               onSelect: setSelectedRel,
               onToggleArchive: toggleArchive,
               t,
@@ -403,7 +408,7 @@ window.__ModuleLoader__.load({
                   h('span', { style: styles.previewMeta }, [formatDate(selected.updatedAt), formatSize(selected.size)].filter(Boolean).join('  ·  ')),
                   h('div', { style: styles.previewActions },
                     h('a', {
-                      href: viewUrl(selected.rel),
+                      href: viewUrl(selected.rel, sessionId),
                       target: '_blank',
                       rel: 'noreferrer noopener',
                       style: { ...styles.button, textDecoration: 'none' },
@@ -418,7 +423,7 @@ window.__ModuleLoader__.load({
                 h('iframe', {
                   key: `${selected.rel}:${selected.mtime}:${tick}`,
                   title: selected.title || selected.rel,
-                  src: `${viewUrl(selected.rel)}&v=${encodeURIComponent(selected.mtime)}`,
+                  src: `${viewUrl(selected.rel, sessionId)}&v=${encodeURIComponent(selected.mtime)}`,
                   sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads',
                   style: styles.frame,
                 }),

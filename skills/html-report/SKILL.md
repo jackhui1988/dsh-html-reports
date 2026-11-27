@@ -28,7 +28,8 @@ for Markdown.
    `<meta charset="utf-8">`, `<meta name="viewport">`, inline `<style>`, inline
    `<script>` only if needed, and inline SVG or `data:` images.
 3. Call `html_report` with `{ title, summary, html }`. The tool writes
-   `<reportsDir>/<slug>.html`, updates the index, and returns
+   `<project>/.dsh-html-reports/<slug>.html` (unless the deployment configures
+   another directory), updates the index, and returns
    `{ rel, url, path, size, created }`.
 4. Reply with a Markdown link to the returned `url` and mention that the report
    is also listed in the 报告 tab.

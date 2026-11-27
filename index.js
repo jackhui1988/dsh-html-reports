@@ -12,16 +12,17 @@
 import { readFileSync } from 'node:fs'
 
 import {
+  DEFAULT_DIR_NAME,
   listReports,
   putReport,
   readReportFile,
-  resolveReportsDir,
+  resolveSessionDir,
   setArchived,
 } from './lib/store.js'
 
 export const name = 'dsh-html-reports'
 
-export { resolveReportsDir } from './lib/store.js'
+export { resolveReportsDir, resolveSessionDir } from './lib/store.js'
 
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 const SKILL_URL = new URL('./skills/html-report/SKILL.md', import.meta.url)
@@ -33,10 +34,22 @@ const SKILL_URL = new URL('./skills/html-report/SKILL.md', import.meta.url)
 function readOptions(config = {}) {
   const maxBytes = Number.isFinite(config.maxBytes) ? Number(config.maxBytes) : DEFAULT_MAX_BYTES
   return {
-    dir: resolveReportsDir(config.reportsDir),
+    configuredDir: typeof config.reportsDir === 'string' ? config.reportsDir : '',
+    dirName: typeof config.dirName === 'string' && config.dirName.trim() !== '' ? config.dirName.trim() : DEFAULT_DIR_NAME,
     maxBytes,
     allowExternalAssets: config.allowExternalAssets === true,
   }
+}
+
+/** Resolve the reports directory for one session workspace (empty cwd = fallback). */
+function dirFor(options, cwd) {
+  return resolveSessionDir({ configured: options.configuredDir, dirName: options.dirName, cwd })
+}
+
+/** The session workspace attached to a tool execution, if any. */
+function cwdOf(exec) {
+  const cwd = exec?.agent?.session?.header?.cwd
+  return typeof cwd === 'string' ? cwd : ''
 }
 
 function contentSecurityPolicy(allowExternalAssets) {
@@ -97,9 +110,12 @@ function sessionIdOf(exec) {
   return typeof id === 'string' ? id : ''
 }
 
-/** Build the three tool definitions bound to one reports directory. */
+/** Build the three tool definitions. `resolveDir(cwd)` picks the per-session directory. */
 export function createTools(options) {
-  const { dir, maxBytes } = options
+  const { maxBytes } = options
+  const resolveDir = typeof options.resolveDir === 'function'
+    ? options.resolveDir
+    : () => options.dir
   // The tool runtime accepts a JSON Schema subset: an object root with no
   // property constraints is the supported "any JSON object" declaration.
   const output = {
@@ -110,12 +126,12 @@ export function createTools(options) {
   const publish = {
     name: 'html_report',
     description:
-      'Publish a self-contained HTML report to this deployment\'s Reports tab. Writes a single .html file into the configured reports directory, indexes it (title, summary, timestamp) and returns a relative URL plus the absolute path. Use this for deliverables that benefit from layout, tables or charts (analysis reports, dashboards, comparisons, visual explainers) instead of long chat prose. The file must be one complete HTML document with inline CSS and no external dependencies unless the user asks otherwise.',
+      'Publish a self-contained HTML report to the Web UI Reports tab. Writes a single .html file into the current project\'s reports directory (`.dsh-html-reports` inside the session workspace unless configured otherwise), indexes it (title, summary, timestamp) and returns a relative URL plus the absolute path. Use this for deliverables that benefit from layout, tables or charts (analysis reports, dashboards, comparisons, visual explainers) instead of long chat prose. The file must be one complete HTML document with inline CSS and no external dependencies unless the user asks otherwise.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Report title; also the default file name slug.' },
-        html: { type: 'string', description: 'The complete self-contained HTML document (<!doctype html> ... </html>).' },
+        html: { type: 'string', description: 'The complete self-contained HTML document (<!doctype html> ... </html>).', },
         summary: { type: 'string', description: 'Optional one-line summary shown under the title in the list.' },
         filename: { type: 'string', description: 'Optional file stem (without .html). Defaults to a slug of the title.' },
         overwrite: { type: 'boolean', description: 'Overwrite an existing report with the same stem (default true). Pass false to keep both.' },
@@ -125,6 +141,7 @@ export function createTools(options) {
     },
     output,
     async execute(args, exec) {
+      const dir = resolveDir(cwdOf(exec))
       const record = await putReport(dir, {
         title: args?.title,
         html: args?.html,
@@ -136,6 +153,7 @@ export function createTools(options) {
       })
       return {
         ok: true,
+        dir,
         ...record,
         hint: 'Reply with a Markdown link to `url`; the report is also listed in the Web UI 「报告」 tab.',
       }
@@ -145,7 +163,7 @@ export function createTools(options) {
   const list = {
     name: 'html_report_list',
     description:
-      'List the HTML reports published in this deployment (newest first) with their URLs, sizes and archive state. Use it when the user asks which reports exist or wants to reopen an earlier one.',
+      'List the HTML reports of the current project (newest first) with their URLs, sizes and archive state. Use it when the user asks which reports exist or wants to reopen an earlier one.',
     parameters: {
       type: 'object',
       properties: {
@@ -155,7 +173,8 @@ export function createTools(options) {
       additionalProperties: false,
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
+      const dir = resolveDir(cwdOf(exec))
       const result = await listReports(dir)
       let items = result.items
       if (typeof args?.archived === 'boolean') items = items.filter(item => item.archived === args.archived)
@@ -192,9 +211,10 @@ export function createTools(options) {
       additionalProperties: false,
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
+      const dir = resolveDir(cwdOf(exec))
       const record = await setArchived(dir, args?.rel, args?.archived !== false)
-      return { ok: true, ...record }
+      return { ok: true, dir, ...record }
     },
   }
 
@@ -202,8 +222,11 @@ export function createTools(options) {
 }
 
 function systemPromptText(options) {
+  const target = options.configuredDir
+    ? `the configured directory ${options.configuredDir}`
+    : 'a `.dsh-html-reports` subdirectory of the current project (the session workspace)'
   return [
-    `HTML reports (dsh-html-reports): the Web UI has a 「报告」 (Reports) tab that lists HTML files in ${options.dir}.`,
+    `HTML reports (dsh-html-reports): the Web UI has a 「报告」 (Reports) tab that lists the HTML files in ${target}.`,
     'Use the html_report tool to publish a deliverable as one self-contained HTML document; it writes the file, indexes it and returns a relative URL.',
     'Prefer HTML over long prose for reports, dashboards, comparisons with tables and charts, and visual explainers. Keep it self-contained: inline CSS, inline SVG or data: images, no external network dependencies unless the user asks for them.',
     'After publishing, reply with a Markdown link to the returned URL and mention that the report is also listed in the 报告 tab.',
@@ -247,16 +270,17 @@ function loadSkill() {
  */
 export function apply(ctx, config) {
   const options = readOptions(config ?? {})
+  const resolveDir = (cwd) => dirFor(options, cwd)
 
   ctx.provide('htmlReports', {
-    dir: options.dir,
-    publish: (input) => putReport(options.dir, { ...input, maxBytes: options.maxBytes }),
-    list: () => listReports(options.dir),
-    archive: (rel, archived) => setArchived(options.dir, rel, archived),
+    resolveDir,
+    publish: (input, cwd) => putReport(resolveDir(cwd), { ...input, maxBytes: options.maxBytes }),
+    list: (cwd) => listReports(resolveDir(cwd)),
+    archive: (rel, archived, cwd) => setArchived(resolveDir(cwd), rel, archived),
   })
 
   ctx.inject(['tools'], (inner) => {
-    for (const tool of createTools(options)) {
+    for (const tool of createTools({ resolveDir, maxBytes: options.maxBytes })) {
       inner.effect(() => inner.tools.register(tool))
     }
   })
@@ -280,8 +304,24 @@ export function apply(ctx, config) {
     }))
   })
 
-  ctx.inject(['webServer'], (inner) => {
+  ctx.inject(['webServer', 'agents'], (inner) => {
     const webServer = inner.webServer
+    const agents = inner.agents
+    /** Resolve the request's session workspace to a reports directory. */
+    const fromRequest = (req) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const sessionId = (url.searchParams.get('session') ?? '').trim()
+      let agent
+      if (sessionId !== '') {
+        try {
+          agent = agents.get(sessionId)
+        } catch {
+          agent = undefined
+        }
+      }
+      const cwd = agent?.session?.header?.cwd ?? ''
+      return { url, sessionId, dir: resolveDir(cwd) }
+    }
 
     inner.effect(() => webServer.register({
       kind: 'exact',
@@ -289,7 +329,8 @@ export function apply(ctx, config) {
       handler: async (req, res) => {
         if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
         try {
-          sendJson(res, 200, await listReports(options.dir))
+          const { dir, sessionId } = fromRequest(req)
+          sendJson(res, 200, { ...(await listReports(dir)), sessionId })
         } catch (error) {
           fail(res, statusOf(error), messageOf(error))
         }
@@ -302,9 +343,10 @@ export function apply(ctx, config) {
       handler: async (req, res) => {
         if ((req.method ?? 'GET') !== 'POST') return fail(res, 405, 'method not allowed')
         try {
+          const { dir } = fromRequest(req)
           const body = await readJsonBody(req)
-          const record = await setArchived(options.dir, body.rel, body.archived !== false)
-          sendJson(res, 200, { ok: true, ...record })
+          const record = await setArchived(dir, body.rel, body.archived !== false)
+          sendJson(res, 200, { ok: true, dir, ...record })
         } catch (error) {
           fail(res, statusOf(error), messageOf(error))
         }
@@ -317,8 +359,8 @@ export function apply(ctx, config) {
       handler: async (req, res) => {
         if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
         try {
-          const url = new URL(req.url ?? '/', 'http://localhost')
-          const file = await readReportFile(options.dir, url.searchParams.get('rel'))
+          const { url, dir } = fromRequest(req)
+          const file = await readReportFile(dir, url.searchParams.get('rel'))
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Content-Length': file.buffer.length,
@@ -340,5 +382,8 @@ export function apply(ctx, config) {
     }))
   })
 
-  ctx.logger?.info?.(`dsh-html-reports: reports directory ${options.dir}`)
+  const destination = options.configuredDir !== ''
+    ? `override ${options.configuredDir}`
+    : `<session cwd>/${options.dirName}`
+  ctx.logger?.info?.(`dsh-html-reports: report directory ${destination}`)
 }

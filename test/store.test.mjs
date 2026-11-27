@@ -5,10 +5,12 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 
 import {
+  DEFAULT_DIR_NAME,
   normalizeRel,
   readReportFile,
   reportUrl,
   resolveReportsDir,
+  resolveSessionDir,
   setArchived,
   slugify,
   titleFromHtml,
@@ -59,6 +61,26 @@ test('resolveReportsDir honours config, env and defaults', () => {
     assert.equal(resolveReportsDir(''), path.normalize('/tmp/from-env'))
     process.env.HTML_REPORTS_DIR = ''
     assert.match(resolveReportsDir(''), /html-reports$/)
+  } finally {
+    if (previous === undefined) delete process.env.HTML_REPORTS_DIR
+    else process.env.HTML_REPORTS_DIR = previous
+  }
+})
+
+test('resolveSessionDir defaults to the project subdirectory and honours overrides', () => {
+  const previous = process.env.HTML_REPORTS_DIR
+  delete process.env.HTML_REPORTS_DIR
+  try {
+    assert.equal(
+      resolveSessionDir({ cwd: '/data/projects/Mimo Training' }),
+      path.normalize(`/data/projects/Mimo Training/${DEFAULT_DIR_NAME}`),
+    )
+    assert.equal(resolveSessionDir({ cwd: '/data/projects/x', dirName: 'reports' }), path.normalize('/data/projects/x/reports'))
+    assert.equal(resolveSessionDir({ configured: '/shared/reports', cwd: '/x' }), path.normalize('/shared/reports'))
+    assert.match(resolveSessionDir({}), /html-reports$/)
+
+    process.env.HTML_REPORTS_DIR = '/tmp/env-reports'
+    assert.equal(resolveSessionDir({ cwd: '/x' }), path.normalize('/tmp/env-reports'))
   } finally {
     if (previous === undefined) delete process.env.HTML_REPORTS_DIR
     else process.env.HTML_REPORTS_DIR = previous
@@ -173,4 +195,27 @@ test('createTools publishes, lists and archives', async () => {
 test('html_report rejects an oversized document', async () => {
   const tools = createTools({ dir: root, maxBytes: 16 })
   await assert.rejects(() => tools[0].execute({ title: 'big', html: 'x'.repeat(64) }, {}), /too large/)
+})
+
+test('tools resolve the reports directory from the session workspace', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-session-'))
+  try {
+    const tools = createTools({
+      resolveDir: (cwd) => path.join(cwd || '/fallback', '.dsh-html-reports'),
+      maxBytes: 1024 * 1024,
+    })
+    const exec = { agent: { id: 'session-3', session: { header: { cwd: base } } } }
+    const result = await tools[0].execute({ title: 'Project report', html: '<!doctype html><title>Project report</title>' }, exec)
+    assert.equal(result.dir, path.join(base, '.dsh-html-reports'))
+    assert.equal(result.rel, 'project-report.html')
+    const listed = await tools[1].execute({}, exec)
+    assert.equal(listed.dir, result.dir)
+    assert.ok(listed.items.some(item => item.rel === 'project-report.html'))
+    assert.equal(await readFile(result.path, 'utf8'), '<!doctype html><title>Project report</title>')
+
+    const noCwd = await tools[1].execute({}, {})
+    assert.equal(noCwd.dir, path.join('/fallback', '.dsh-html-reports'))
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
 })
