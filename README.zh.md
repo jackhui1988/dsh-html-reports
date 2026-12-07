@@ -16,7 +16,13 @@
 
 ## 安装
 
-用 DSH 自带 CLI 从 GitHub 安装：
+从 npm 安装（推荐）：
+
+```bash
+dsh plugin --profile web add dsh-html-reports
+```
+
+从 GitHub 源码安装：
 
 ```bash
 dsh plugin --profile web add github:jackhui1988/dsh-html-reports

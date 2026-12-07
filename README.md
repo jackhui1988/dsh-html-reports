@@ -16,7 +16,13 @@ No runtime dependencies, no build step: `index.js` and `client.js` are the shipp
 
 ## Install
 
-From GitHub, with the bundled DSH CLI:
+From npm (recommended):
+
+```bash
+dsh plugin --profile web add dsh-html-reports
+```
+
+From GitHub (source):
 
 ```bash
 dsh plugin --profile web add github:jackhui1988/dsh-html-reports
