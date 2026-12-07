@@ -62,6 +62,7 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
     # reportsDir: /shared/reports # 可选：所有项目共用一个目录
     maxBytes: 8388608             # html_report 接受的单份上限（8 MiB）
     allowExternalAssets: false    # true 时预览页可加载外网 CSS/JS/图片
+    isolate: false                # true：只做沙箱静态预览（无存储、无网络）
 ```
 
 - `reportsDir`（或环境变量 `HTML_REPORTS_DIR`）覆盖按项目的默认值，回到所有
@@ -78,6 +79,7 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
 | `html_report` | `title`、`html`、`summary?`、`filename?`、`overwrite?` | 写一份 HTML、登记进索引，返回 `{ rel, url, path, size, created }`。默认覆盖同名文件；`overwrite: false` 则保留两份。 |
 | `html_report_list` | `archived?`、`limit?` | 列出报告（新的在前），带 `url`、大小、时间与归档状态。 |
 | `html_report_archive` | `rel`、`archived?` | 归档（默认 `true`）或恢复；文件始终留在磁盘上。 |
+| `html_report_data` | `rel`、`limit?` | 读取该报告保存的数据：问卷提交与镜像的 localStorage。 |
 
 系统提示会让模型在发布后用 Markdown 链接把 `url` 发回来。插件自带的 `html-report` 技能（启动时注册）说明什么时候 HTML 比长段文字更合适，并给出质量要求：单文件自包含、内联 CSS/SVG、不依赖外网、可打印、适配深色模式。
 
@@ -93,15 +95,43 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
 
 路由和 GUI 同源，所以相对链接即可打开。
 
+## 可交互报告与数据保存
+
+报告默认是**可交互**的：与 GUI 同源，`localStorage` 与 `fetch` 都能用。
+这也是问卷能保存答案的前提。
+
+每份交互报告都会在 `</head>` 前注入一个小桥接：
+
+```js
+// 提交任意 JSON，追加写入 <report>.data.json
+await window.DSHReports.submit({ name: 'Ada', answers: [1, 3, 2] })
+// 读回该报告保存的全部数据
+const data = await window.DSHReports.load()
+```
+
+直接写 `localStorage` 也可以，并且会**镜像到服务端**：每次
+`setItem`/`removeItem`/`clear` 都写进 `<report>.data.json`；页面加载时桥接会把
+本地缺失的键补回来（换浏览器/设备也还在）。在对话里用 `html_report_data`
+读取提交内容。
+
+保存的数据就在报告旁边，例如项目报告目录里的 `survey.html` 与
+`survey.html.data.json`。
+
 ## 安全
 
-预览的是模型生成的 HTML，所以观看端做了防护：
+交互模式意味着报告页与 GUI 同源，这正是它能保存数据的代价：报告也能调用
+harness 的路由。
 
-- 响应带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads`，外加 `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`；
-- iframe 使用同样的 `sandbox` 属性，页面拿到不透明源（opaque origin），碰不到 GUI、cookie 或 harness API；
-- 除非 `allowExternalAssets: true`，外网 CSS/JS/图片/字体/请求一律被 CSP 拦掉；
+- 不信任的静态报告可以把插件配置设为 `isolate: true`：响应会带
+  `Content-Security-Policy: sandbox ...`（不透明源、无存储、无网络），并用
+  沙箱 iframe 渲染；
+- 除非 `allowExternalAssets: true`，外网 CSS/JS/图片/字体/请求一律被 CSP 拦掉
+  （同源请求保留，桥接才能工作）；
 - `rel` 路径会做规范化 + realpath 校验，`..` 与软链都逃不出报告目录；
-- 只允许请求 `.html` / `.htm`；发布体积受 `maxBytes` 限制。
+- 只允许请求 `.html` / `.htm`；发布体积受 `maxBytes` 限制，单次提交 ≤256 KB，
+  单份数据文件 ≤4 MB；
+- 每个响应都带 `X-Content-Type-Options: nosniff`、
+  `Referrer-Policy: no-referrer`、`Cache-Control: no-store`。
 
 归档不会删除文件，只是把 `archivedAt` 写进报告目录内的 `.dsh-html-reports.json`。
 

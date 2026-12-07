@@ -13,9 +13,17 @@ import { readFileSync } from 'node:fs'
 
 import {
   DEFAULT_DIR_NAME,
+  appendSubmission,
+  clearLocalStorage,
+  findReportDir,
+  knownReportsDirs,
   listReports,
+  mergeLocalStorage,
   putReport,
+  readData,
   readReportFile,
+  rememberReportsDir,
+  removeLocalStorage,
   resolveSessionDir,
   setArchived,
 } from './lib/store.js'
@@ -38,6 +46,8 @@ function readOptions(config = {}) {
     dirName: typeof config.dirName === 'string' && config.dirName.trim() !== '' ? config.dirName.trim() : DEFAULT_DIR_NAME,
     maxBytes,
     allowExternalAssets: config.allowExternalAssets === true,
+    isolate: config.isolate === true,
+    injectBridge: config.injectBridge !== false,
   }
 }
 
@@ -46,18 +56,81 @@ function dirFor(options, cwd) {
   return resolveSessionDir({ configured: options.configuredDir, dirName: options.dirName, cwd })
 }
 
+/** Append the session id to a report URL so the link resolves that workspace. */
+export function withSession(url, sessionId) {
+  return typeof sessionId === 'string' && sessionId !== ''
+    ? `${url}&session=${encodeURIComponent(sessionId)}`
+    : url
+}
+
 /** The session workspace attached to a tool execution, if any. */
 function cwdOf(exec) {
   const cwd = exec?.agent?.session?.header?.cwd
   return typeof cwd === 'string' ? cwd : ''
 }
 
-function contentSecurityPolicy(allowExternalAssets) {
-  const sandbox = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
-  const assets = allowExternalAssets
+/**
+ * Content-Security-Policy for one report response.
+ *
+ * Interactive mode (default) is same-origin so localStorage and fetch work:
+ * the whole point of a report may be a questionnaire that saves answers.
+ * `isolate: true` restores the opaque-origin sandbox for static reports you do
+ * not trust, at the cost of storage and network.
+ */
+export function contentSecurityPolicy(options = {}) {
+  const external = options.allowExternalAssets === true
+  if (options.isolate === true) {
+    const sandbox = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+    const assets = external
+      ? "default-src https: http: data: blob:; img-src * data: blob:; media-src * data: blob:; style-src 'unsafe-inline' https: http:; script-src 'unsafe-inline' 'unsafe-eval' https: http:; font-src * data:; connect-src *"
+      : "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'unsafe-eval'; font-src data:; connect-src 'none'"
+    return `${sandbox}; ${assets}; frame-ancestors 'self'`
+  }
+  const assets = external
     ? "default-src https: http: data: blob:; img-src * data: blob:; media-src * data: blob:; style-src 'unsafe-inline' https: http:; script-src 'unsafe-inline' 'unsafe-eval' https: http:; font-src * data:; connect-src *"
-    : "default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'unsafe-eval'; font-src data:; connect-src 'none'"
-  return `${sandbox}; ${assets}; frame-ancestors 'self'`
+    : "default-src 'self' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; font-src 'self' data:; connect-src 'self'"
+  return `${assets}; frame-ancestors 'self'`
+}
+
+/** Small bridge injected into interactive reports: save/restore questionnaire data. */
+function bridgeScript(rel) {
+  const literal = JSON.stringify(rel).replace(/<\//g, '<\\/')
+  const js = `(function(){try{var REL=${literal};`
+    + `var SAVE='/html-reports/save?rel='+encodeURIComponent(REL);`
+    + `var DATA='/html-reports/data?rel='+encodeURIComponent(REL);`
+    + `function post(body){try{fetch(SAVE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),keepalive:true}).catch(function(){})}catch(e){}}`
+    + `try{var xhr=new XMLHttpRequest();xhr.open('GET',DATA,false);xhr.send(null);if(xhr.status===200){var d=JSON.parse(xhr.responseText||'{}');var store=window.localStorage;var saved=(d&&d.localStorage)||{};for(var k in saved){try{if(store.getItem(k)===null)store.setItem(k,saved[k])}catch(e){}}}}catch(e){}`
+    + `try{var proto=Storage.prototype;var set=proto.setItem;var rem=proto.removeItem;var clr=proto.clear;`
+    + `proto.setItem=function(k,v){try{if(this===window.localStorage)post({kind:'localStorage',key:String(k),value:String(v)})}catch(e){}return set.apply(this,arguments)};`
+    + `proto.removeItem=function(k){try{if(this===window.localStorage)post({kind:'localStorage-remove',key:String(k)})}catch(e){}return rem.apply(this,arguments)};`
+    + `proto.clear=function(){try{if(this===window.localStorage)post({kind:'localStorage-clear'})}catch(e){}return clr.apply(this,arguments)}}catch(e){}`
+    + `window.DSHReports={rel:REL,`
+    + `submit:function(data){return fetch(SAVE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'submission',data:data})}).then(function(r){if(!r.ok)throw new Error('save failed: '+r.status);return r.json()})},`
+    + `load:function(){return fetch(DATA).then(function(r){if(!r.ok)throw new Error('load failed: '+r.status);return r.json()})}};`
+    + `}catch(e){}})();`
+  return `<script data-dsh-html-reports="bridge">${js}</script>`
+}
+
+/** Insert the bridge before `</head>` (or after `<body>`), idempotently. */
+export function injectBridge(html, rel) {
+  if (typeof html !== 'string' || html === '') return html
+  if (html.includes('data-dsh-html-reports="bridge"')) return html
+  const script = bridgeScript(rel)
+  const headClose = /<\/head\s*>/i.exec(html)
+  if (headClose !== null) return html.slice(0, headClose.index) + script + html.slice(headClose.index)
+  const bodyOpen = /<body[^>]*>/i.exec(html)
+  if (bodyOpen !== null) {
+    const at = bodyOpen.index + bodyOpen[0].length
+    return html.slice(0, at) + script + html.slice(at)
+  }
+  return script + html
+}
+
+function applyCors(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  res.setHeader('Access-Control-Max-Age', '86400')
 }
 
 function sendJson(res, status, value) {
@@ -142,19 +215,22 @@ export function createTools(options) {
     output,
     async execute(args, exec) {
       const dir = resolveDir(cwdOf(exec))
+      const sessionId = sessionIdOf(exec)
+      void rememberReportsDir(dir)
       const record = await putReport(dir, {
         title: args?.title,
         html: args?.html,
         summary: args?.summary,
         filename: args?.filename,
         overwrite: args?.overwrite,
-        sessionId: sessionIdOf(exec),
+        sessionId,
         maxBytes,
       })
       return {
         ok: true,
         dir,
         ...record,
+        url: withSession(record.url, sessionId),
         hint: 'Reply with a Markdown link to `url`; the report is also listed in the Web UI 「报告」 tab.',
       }
     },
@@ -179,6 +255,8 @@ export function createTools(options) {
       let items = result.items
       if (typeof args?.archived === 'boolean') items = items.filter(item => item.archived === args.archived)
       const limit = Number.isFinite(args?.limit) ? Math.min(Math.max(Number(args.limit), 1), 200) : 50
+      const sessionId = sessionIdOf(exec)
+      void rememberReportsDir(result.dir)
       return {
         ok: true,
         dir: result.dir,
@@ -188,7 +266,7 @@ export function createTools(options) {
           rel: item.rel,
           title: item.title,
           summary: item.summary,
-          url: item.url,
+          url: withSession(item.url, sessionId),
           size: item.size,
           updatedAt: item.updatedAt,
           archived: item.archived,
@@ -218,7 +296,36 @@ export function createTools(options) {
     },
   }
 
-  return [publish, list, archive]
+  const data = {
+    name: 'html_report_data',
+    description:
+      'Read the saved data of one HTML report: questionnaire submissions (window.DSHReports.submit) and localStorage entries mirrored from the report page. Use it to summarize answers or check what users submitted.',
+    parameters: {
+      type: 'object',
+      properties: {
+        rel: { type: 'string', description: 'Report-relative path, e.g. "survey.html".' },
+        limit: { type: 'number', description: 'Most recent submissions to return (default 200, max 5000).' },
+      },
+      required: ['rel'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const dir = resolveDir(cwdOf(exec))
+      const stored = await readData(dir, args?.rel)
+      const limit = Number.isFinite(args?.limit) ? Math.min(Math.max(Number(args.limit), 1), 5000) : 200
+      return {
+        ok: true,
+        rel: stored.rel,
+        updatedAt: stored.updatedAt,
+        localStorage: stored.localStorage,
+        submissionCount: stored.submissions.length,
+        submissions: stored.submissions.slice(-limit),
+      }
+    },
+  }
+
+  return [publish, list, archive, data]
 }
 
 function systemPromptText(options) {
@@ -230,7 +337,8 @@ function systemPromptText(options) {
     'Use the html_report tool to publish a deliverable as one self-contained HTML document; it writes the file, indexes it and returns a relative URL.',
     'Prefer HTML over long prose for reports, dashboards, comparisons with tables and charts, and visual explainers. Keep it self-contained: inline CSS, inline SVG or data: images, no external network dependencies unless the user asks for them.',
     'After publishing, reply with a Markdown link to the returned URL and mention that the report is also listed in the 报告 tab.',
-    'Other tools: html_report_list (list existing reports) and html_report_archive (archive or restore one).',
+    'Reports are interactive by default: a page can persist data with window.DSHReports.submit(data) / .load(), and localStorage writes are mirrored to a sidecar <report>.data.json. Read answers with html_report_data.',
+    'Other tools: html_report_list (list existing reports), html_report_archive (archive or restore one), html_report_data (read saved answers).',
   ].join('\n')
 }
 
@@ -330,7 +438,8 @@ export function apply(ctx, config) {
         if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
         try {
           const { dir, sessionId } = fromRequest(req)
-          sendJson(res, 200, { ...(await listReports(dir)), sessionId })
+          void rememberReportsDir(dir)
+          sendJson(res, 200, { ...(await listReports(dir)), sessionId, interactive: options.isolate !== true })
         } catch (error) {
           fail(res, statusOf(error), messageOf(error))
         }
@@ -355,21 +464,92 @@ export function apply(ctx, config) {
 
     inner.effect(() => webServer.register({
       kind: 'exact',
+      path: '/html-reports/save',
+      handler: async (req, res) => {
+        applyCors(res)
+        if ((req.method ?? 'GET') === 'OPTIONS') {
+          res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' })
+          res.end()
+          return
+        }
+        if ((req.method ?? 'GET') !== 'POST') return fail(res, 405, 'method not allowed')
+        try {
+          const { dir, url } = fromRequest(req)
+          const rel = url.searchParams.get('rel')
+          const found = await findReportDir(dir, rel, await knownReportsDirs())
+          if (found === null) throw Object.assign(new Error('report not found'), { status: 404 })
+          void rememberReportsDir(found)
+          const body = await readJsonBody(req, 2 * 1024 * 1024)
+          const kind = typeof body.kind === 'string' ? body.kind : 'submission'
+          if (kind === 'localStorage') {
+            sendJson(res, 200, { ok: true, ...(await mergeLocalStorage(found, rel, body.key, body.value)) })
+          } else if (kind === 'localStorage-remove') {
+            sendJson(res, 200, { ok: true, ...(await removeLocalStorage(found, rel, body.key)) })
+          } else if (kind === 'localStorage-clear') {
+            sendJson(res, 200, { ok: true, ...(await clearLocalStorage(found, rel)) })
+          } else if (kind === 'submission') {
+            sendJson(res, 200, { ok: true, ...(await appendSubmission(found, rel, body.data)) })
+          } else {
+            fail(res, 400, `unknown data kind: ${kind}`)
+          }
+        } catch (error) {
+          fail(res, statusOf(error), messageOf(error))
+        }
+      },
+    }))
+
+    inner.effect(() => webServer.register({
+      kind: 'exact',
+      path: '/html-reports/data',
+      handler: async (req, res) => {
+        applyCors(res)
+        if ((req.method ?? 'GET') === 'OPTIONS') {
+          res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' })
+          res.end()
+          return
+        }
+        if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
+        try {
+          const { dir, url } = fromRequest(req)
+          const rel = url.searchParams.get('rel')
+          const found = await findReportDir(dir, rel, await knownReportsDirs())
+          if (found === null) throw Object.assign(new Error('report not found'), { status: 404 })
+          const stored = await readData(found, rel)
+          const limitParam = Number(url.searchParams.get('limit'))
+          const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 5000) : 500
+          sendJson(res, 200, { ok: true, ...stored, submissions: stored.submissions.slice(-limit) })
+        } catch (error) {
+          fail(res, statusOf(error), messageOf(error))
+        }
+      },
+    }))
+
+    inner.effect(() => webServer.register({
+      kind: 'exact',
       path: '/html-reports/view',
       handler: async (req, res) => {
         if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
         try {
           const { url, dir } = fromRequest(req)
-          const file = await readReportFile(dir, url.searchParams.get('rel'))
+          const rel = url.searchParams.get('rel')
+          const known = await knownReportsDirs()
+          const found = await findReportDir(dir, rel, known)
+          if (found === null) throw Object.assign(new Error('report not found'), { status: 404 })
+          void rememberReportsDir(found)
+          const file = await readReportFile(found, rel)
+          const wantRaw = url.searchParams.get('raw') === '1'
+          const body = options.isolate !== true && options.injectBridge && !wantRaw
+            ? Buffer.from(injectBridge(file.buffer.toString('utf8'), file.rel), 'utf8')
+            : file.buffer
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
-            'Content-Length': file.buffer.length,
+            'Content-Length': body.length,
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
-            'Content-Security-Policy': contentSecurityPolicy(options.allowExternalAssets),
+            'Content-Security-Policy': contentSecurityPolicy(options),
           })
-          res.end(file.buffer)
+          res.end(body)
         } catch (error) {
           const status = statusOf(error)
           res.writeHead(status, {

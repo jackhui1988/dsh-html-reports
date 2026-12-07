@@ -62,6 +62,7 @@ reports and the Reports tab follows the conversation's project.
     # reportsDir: /shared/reports # optional: one shared directory for every project
     maxBytes: 8388608             # largest accepted html_report payload (8 MiB)
     allowExternalAssets: false    # true lets previews load remote CSS/JS/images
+    isolate: false                # true: sandboxed static only (no storage/network)
 ```
 
 - `reportsDir` (or the `HTML_REPORTS_DIR` environment variable) overrides the
@@ -80,6 +81,7 @@ reports and the Reports tab follows the conversation's project.
 | `html_report` | `title`, `html`, `summary?`, `filename?`, `overwrite?` | Writes one HTML file, indexes it, returns `{ rel, url, path, size, created }`. Overwrites the same file stem by default; pass `overwrite: false` to keep both. |
 | `html_report_list` | `archived?`, `limit?` | Lists reports (newest first) with `url`, size, timestamps and archive state. |
 | `html_report_archive` | `rel`, `archived?` | Archives (`true`, default) or restores a report; the file stays on disk. |
+| `html_report_data` | `rel`, `limit?` | Reads the report's saved data: questionnaire submissions and mirrored localStorage. |
 
 The system prompt tells the model to reply with a Markdown link to the returned `url`. The `html-report` skill (bundled, registered at startup) explains when HTML is a better deliverable than prose and sets the quality bar: one self-contained document, inline CSS/SVG, no network dependencies, print-friendly, dark-mode aware.
 
@@ -96,17 +98,49 @@ per-project directory. Omit it to use the configured/fallback directory.
 
 Routes live on the same origin as the GUI, so a relative link is enough.
 
+## Interactive reports and saved data
+
+Reports are **interactive by default**: they are served same-origin, so
+`localStorage` and `fetch` work. That is what makes a questionnaire possible.
+
+Every interactive report gets a small bridge injected before `</head>`:
+
+```js
+// submit any JSON payload; it is appended to <report>.data.json
+await window.DSHReports.submit({ name: 'Ada', answers: [1, 3, 2] })
+// read everything saved for this report
+const data = await window.DSHReports.load()
+```
+
+Plain `localStorage` also works and is **mirrored server-side**: every
+`setItem`/`removeItem`/`clear` is written to `<report>.data.json`, and on load
+the bridge restores keys that are missing locally (so answers survive another
+browser or device). Read submissions from chat with `html_report_data`.
+
+Saved data lives next to the report, e.g. `survey.html` + `survey.html.data.json`
+in the project's reports directory.
+
 ## Security
 
-The Reports tab previews model-generated HTML, so the viewer is defensive:
+Interactive mode means a report page runs with the GUI's origin. That is the
+trade-off that makes saving possible: a report can also call harness routes.
 
-- responses carry `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads` plus `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`;
-- the iframe uses the same `sandbox` attribute, so the page gets an opaque origin and cannot reach the GUI, cookies, or harness APIs;
-- external CSS/JS/images/fonts/network are blocked unless `allowExternalAssets: true`;
-- `rel` paths are normalized and realpath-checked against the reports directory, so `..` and symlinks cannot escape it;
-- only `.html` / `.htm` can be requested; publishing is capped by `maxBytes`.
+- static reports you do not trust can be served isolated: set `isolate: true`
+  in the plugin config. They then carry
+  `Content-Security-Policy: sandbox ...` (opaque origin, no storage, no
+  network) and are rendered in a sandboxed iframe;
+- external CSS/JS/images/fonts/network are blocked unless
+  `allowExternalAssets: true` (same-origin requests stay available so the
+  bridge works);
+- `rel` paths are normalized and realpath-checked against the reports
+  directory, so `..` and symlinks cannot escape it;
+- only `.html` / `.htm` can be requested; publishing is capped by `maxBytes`,
+  submissions by 256 KB each and 4 MB per data file;
+- `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Cache-Control: no-store` on every response.
 
-Archiving never deletes files: it only flips `archivedAt` in `.dsh-html-reports.json` inside the reports directory.
+Archiving never deletes files: it only flips `archivedAt` in
+`.dsh-html-reports.json` inside the reports directory.
 
 ## Development
 

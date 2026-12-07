@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
       'view.archive': '归档',
       'view.restore': '恢复',
       'view.archivedBadge': '已归档',
+      'view.isolated': '静态预览（沙箱）',
       'view.error': '加载失败：',
       'view.count': '共 {count} 份',
     }
@@ -58,6 +59,7 @@ window.__ModuleLoader__.load({
       'view.archive': 'Archive',
       'view.restore': 'Restore',
       'view.archivedBadge': 'Archived',
+      'view.isolated': 'Static (sandboxed)',
       'view.error': 'Failed to load: ',
       'view.count': '{count} reports',
     }
@@ -237,7 +239,7 @@ window.__ModuleLoader__.load({
     }
 
     function useReports(sessionId) {
-      const [state, setState] = useState({ loading: true, error: null, dir: '', exists: true, items: [] })
+      const [state, setState] = useState({ loading: true, error: null, dir: '', exists: true, items: [], interactive: true })
 
       const load = useCallback(async () => {
         setState(previous => ({ ...previous, loading: true, error: null }))
@@ -252,6 +254,7 @@ window.__ModuleLoader__.load({
             dir: typeof data.dir === 'string' ? data.dir : '',
             exists: data.exists !== false,
             items: Array.isArray(data.items) ? data.items : [],
+            interactive: data.interactive !== false,
           })
         } catch (error) {
           setState(previous => ({ ...previous, loading: false, error: String(error?.message ?? error) }))
@@ -405,6 +408,7 @@ window.__ModuleLoader__.load({
               : h(React.Fragment, null,
                 h('div', { style: styles.previewBar },
                   h('span', { style: styles.previewTitle, title: selected.rel }, selected.title || selected.rel),
+                  state.interactive ? null : h('span', { style: styles.badge }, t('view.isolated')),
                   h('span', { style: styles.previewMeta }, [formatDate(selected.updatedAt), formatSize(selected.size)].filter(Boolean).join('  ·  ')),
                   h('div', { style: styles.previewActions },
                     h('a', {
@@ -424,7 +428,9 @@ window.__ModuleLoader__.load({
                   key: `${selected.rel}:${selected.mtime}:${tick}`,
                   title: selected.title || selected.rel,
                   src: `${viewUrl(selected.rel, sessionId)}&v=${encodeURIComponent(selected.mtime)}`,
-                  sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads',
+                  ...(state.interactive
+                    ? {}
+                    : { sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads' }),
                   style: styles.frame,
                 }),
               ),

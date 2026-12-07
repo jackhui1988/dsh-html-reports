@@ -6,7 +6,15 @@ import { after, before, test } from 'node:test'
 
 import {
   DEFAULT_DIR_NAME,
+  appendSubmission,
+  clearLocalStorage,
+  findReportDir,
+  knownReportsDirs,
+  mergeLocalStorage,
   normalizeRel,
+  readData,
+  rememberReportsDir,
+  removeLocalStorage,
   readReportFile,
   reportUrl,
   resolveReportsDir,
@@ -17,16 +25,25 @@ import {
   listReports,
   putReport,
 } from '../lib/store.js'
-import { createTools } from '../index.js'
+import { contentSecurityPolicy, createTools, injectBridge, withSession } from '../index.js'
 
 let root
+let testHome
+let previousDshHome
 
 before(async () => {
+  // Keep the directory registry out of the real $DSH_HOME during tests.
+  previousDshHome = process.env.DSH_HOME
+  testHome = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-home-'))
+  process.env.DSH_HOME = testHome
   root = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-'))
 })
 
 after(async () => {
+  if (previousDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousDshHome
   await rm(root, { recursive: true, force: true })
+  await rm(testHome, { recursive: true, force: true })
 })
 
 test('slugify keeps unicode letters and collapses punctuation', () => {
@@ -165,7 +182,7 @@ test('files dropped in by hand are listed with their <title>', async () => {
 
 test('createTools publishes, lists and archives', async () => {
   const tools = createTools({ dir: root, maxBytes: 1024 * 1024 })
-  assert.deepEqual(tools.map(tool => tool.name), ['html_report', 'html_report_list', 'html_report_archive'])
+  assert.deepEqual(tools.map(tool => tool.name), ['html_report', 'html_report_list', 'html_report_archive', 'html_report_data'])
 
   const publish = tools[0]
   const result = await publish.execute({
@@ -190,6 +207,107 @@ test('createTools publishes, lists and archives', async () => {
   assert.ok(afterArchive.items.some(item => item.rel === 'tool-made.html'))
   const active = await list.execute({ archived: false }, {})
   assert.equal(active.items.some(item => item.rel === 'tool-made.html'), false)
+})
+
+test('questionnaire data is stored beside the report and read back', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-data-'))
+  try {
+    await putReport(dir, { title: 'Survey', html: '<!doctype html><title>Survey</title>' })
+    const merged = await mergeLocalStorage(dir, 'survey.html', 'labels', JSON.stringify({ q1: 'yes' }))
+    assert.equal(merged.keys, 1)
+    const appended = await appendSubmission(dir, 'survey.html', { q1: 'yes', note: 'ok' })
+    assert.equal(appended.count, 1)
+
+    const data = await readData(dir, 'survey.html')
+    assert.equal(data.rel, 'survey.html')
+    assert.equal(data.localStorage.labels, JSON.stringify({ q1: 'yes' }))
+    assert.equal(data.submissions.length, 1)
+    assert.deepEqual(data.submissions[0].data, { q1: 'yes', note: 'ok' })
+
+    await removeLocalStorage(dir, 'survey.html', 'labels')
+    assert.equal((await readData(dir, 'survey.html')).localStorage.labels, undefined)
+    await mergeLocalStorage(dir, 'survey.html', 'a', '1')
+    await clearLocalStorage(dir, 'survey.html')
+    assert.deepEqual((await readData(dir, 'survey.html')).localStorage, {})
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('html_report_data reads submissions', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-tool-data-'))
+  try {
+    const tools = createTools({ dir, maxBytes: 1024 * 1024 })
+    await tools[0].execute({ title: 'Answers', html: '<!doctype html><title>Answers</title>' }, {})
+    await appendSubmission(dir, 'answers.html', { score: 3 })
+    const result = await tools[3].execute({ rel: 'answers.html' }, {})
+    assert.equal(result.ok, true)
+    assert.equal(result.submissionCount, 1)
+    assert.deepEqual(result.submissions[0].data, { score: 3 })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('injectBridge places the bridge once, before </head>', () => {
+  const html = '<!doctype html><html><head><title>t</title></head><body><script>1</script></body></html>'
+  const once = injectBridge(html, 'survey.html')
+  assert.ok(once.includes('data-dsh-html-reports="bridge"'))
+  assert.ok(once.indexOf('DSHReports') < once.indexOf('</head>'))
+  assert.equal(injectBridge(once, 'survey.html'), once)
+
+  const noHead = injectBridge('<html><body><p>x</p></body></html>', 'a.html')
+  assert.ok(noHead.includes('DSHReports'))
+  assert.ok(noHead.indexOf('DSHReports') < noHead.indexOf('<p>'))
+})
+
+test('CSP is same-origin by default and sandboxed when isolated', () => {
+  const interactive = contentSecurityPolicy({ isolate: false, allowExternalAssets: false })
+  assert.equal(interactive.includes('sandbox'), false)
+  assert.match(interactive, /connect-src 'self'/)
+  const isolated = contentSecurityPolicy({ isolate: true, allowExternalAssets: false })
+  assert.match(isolated, /^sandbox /)
+  assert.match(isolated, /connect-src 'none'/)
+})
+
+test('tool urls carry the session id', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-session-url-'))
+  try {
+    const tools = createTools({ dir, maxBytes: 1024 * 1024 })
+    const exec = { agent: { id: 'session-abc', session: { header: { cwd: dir } } } }
+    const published = await tools[0].execute({ title: 'Session link', html: '<title>x</title>' }, exec)
+    assert.ok(published.url.endsWith('&session=session-abc'))
+    assert.equal(withSession('/html-reports/view?rel=a.html', ''), '/html-reports/view?rel=a.html')
+    const listed = await tools[1].execute({}, exec)
+    assert.ok(listed.items.length > 0)
+    assert.ok(listed.items.every(item => item.url.endsWith('&session=session-abc')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('findReportDir falls back to remembered directories', async () => {
+  const previousHome = process.env.DSH_HOME
+  const home = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-home-'))
+  const primary = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-primary-'))
+  const other = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-other-'))
+  process.env.DSH_HOME = home
+  try {
+    await putReport(other, { title: 'In other', html: '<title>other</title>' })
+    assert.equal(await findReportDir(primary, 'in-other.html', [other]), path.resolve(other))
+    assert.equal(await findReportDir(primary, 'in-other.html'), null)
+
+    await rememberReportsDir(other)
+    assert.ok((await knownReportsDirs()).includes(path.resolve(other)))
+    assert.equal(await findReportDir(primary, 'in-other.html'), path.resolve(other))
+    assert.equal(await findReportDir(primary, 'missing.html'), null)
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+    await rm(primary, { recursive: true, force: true })
+    await rm(other, { recursive: true, force: true })
+  }
 })
 
 test('html_report rejects an oversized document', async () => {

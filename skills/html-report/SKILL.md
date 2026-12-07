@@ -55,8 +55,33 @@ for Markdown.
 - **Security**: no cookies, no localStorage of secrets, no external beacons,
   no `window.parent` access (the preview is sandboxed).
 
+## Saving data (questionnaires, labelers, forms)
+
+Reports are interactive by default: `localStorage` works and is mirrored to
+`<report>.html.data.json` on the server. A report can also use the injected bridge:
+
+```html
+<script>
+  async function saveAnswer(answer) {
+    await window.DSHReports.submit({ answer, at: new Date().toISOString() });
+  }
+</script>
+```
+
+- `window.DSHReports.submit(data)` appends one JSON payload (a questionnaire
+  submission) to the report's sidecar data file.
+- `window.DSHReports.load()` returns everything saved for the report.
+- Plain `localStorage.setItem(key, value)` works too and is mirrored; on load the
+  bridge restores keys that are missing locally.
+- Read the saved answers from chat with `html_report_data { rel }`.
+
+When building a questionnaire or labeling page, render the form, call
+`DSHReports.submit(...)` (or write `localStorage`) on submit, and show an inline
+confirmation. Do not depend on an external form service.
+
 ## Tools
 
 - `html_report { title, html, summary?, filename?, overwrite? }` publishes one report.
+- `html_report_data { rel, limit? }` reads submissions and mirrored localStorage.
 - `html_report_list { archived?, limit? }` lists reports, newest first.
 - `html_report_archive { rel, archived? }` archives or restores a report.

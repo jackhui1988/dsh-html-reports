@@ -1,6 +1,6 @@
 {
   "name": "dsh-html-reports",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "DeepSeek Harness plugin: a Reports tab that lists HTML files from a configurable folder, previews them safely, and lets the model publish self-contained HTML reports with one tool.",
   "keywords": [
     "dsh",
