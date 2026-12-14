@@ -12,7 +12,12 @@ No runtime dependencies, no build step: `index.js` and `client.js` are the shipp
 
 ## Requirements
 
-- DeepSeek Harness Web GUI (`dsh web`) 0.2.x or newer (tested on `0.2.1-rc.2`).
+- DeepSeek Harness (`dsh`) **0.2.x or 0.3.x**: the package declares
+  `engines.dsh: ">=0.2.1-rc.2 <0.4.0"`.
+- Tested end to end on **0.2.1-rc.2** (production instance) and **0.3.0-rc.2**
+  (dev instance): the Reports tab, the three data tools, the interactive
+  `DSHReports` bridge, per-project report directories, saving submissions and
+  reading them back all work on both versions.
 
 ## Install
 
