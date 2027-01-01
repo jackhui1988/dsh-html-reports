@@ -30,6 +30,7 @@ import {
   contentSecurityPolicy,
   createTools,
   injectBridge,
+  isLoopbackOrigin,
   normalizeOrigin,
   originFor,
   recordOrigin,
@@ -307,6 +308,15 @@ test('report links become absolute from the learned browser origin', async () =>
 
   recordOrigin('http://100.82.250.0:3080/', 'session-abs-1')
   assert.equal(originFor('session-abs-1'), 'http://100.82.250.0:3080')
+
+  // DSH Go SSH islands use a per-connection loopback forward; that origin must
+  // never replace the routable one used by chat links.
+  assert.equal(isLoopbackOrigin('http://127.0.0.1:34567'), true)
+  assert.equal(isLoopbackOrigin('http://100.82.250.0:3080'), false)
+  assert.equal(recordOrigin('http://127.0.0.1:34567', 'session-abs-1'), '')
+  assert.equal(originFor('session-abs-1'), 'http://100.82.250.0:3080')
+  assert.equal(recordOrigin('http://127.0.0.1:34567', 'session-abs-2'), '')
+  assert.equal(originFor('session-abs-2'), 'http://100.82.250.0:3080')
 
   const dir = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-abs-'))
   try {

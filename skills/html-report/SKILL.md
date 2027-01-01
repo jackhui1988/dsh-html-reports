@@ -32,10 +32,13 @@ for Markdown.
    another directory), updates the index, and returns
    `{ rel, url, relativeUrl, path, size, created }`, where `url` is absolute.
 4. Reply with a Markdown link to the returned **absolute** `url` and mention
-   that the report is also listed in the 报告 tab. The chat drops relative links
+   that the report is also listed in the Reports view (and in the global
+   **HTML Reports** sidebar/plugin panel). The chat drops relative links
    (`/html-reports/...`), so use `url`, never `relativeUrl`.
-5. In **DSH Go**, an absolute link opens in the app's browser tab. To see the
-   报告 tab itself, switch DSH Go to **Web mode** (Settings › Interface › Web).
+5. In **DSH Go** (native mode), an absolute link opens in the app's in-app
+   browser. The same report list is available under **All features › Plugins**
+   → **HTML Reports** and **Chat details › Plugins** when the host has
+   `dsh-go-bridge`; no switch to Web mode is needed.
 6. To revise a report, call `html_report` again with the same title
    (overwrite defaults to true). Use `filename` when the title should not drive
    the file name.

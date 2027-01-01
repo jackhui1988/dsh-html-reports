@@ -3,6 +3,7 @@
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件，把做完的工作变成**能随手翻看的 HTML 报告**：
 
 - 对话旁新增**「报告」标签页**，递归列出**当前项目**下的 `*.html`（默认 `<工作区>/.dsh-html-reports`，新的在前）；
+- 侧栏新增全局 **HTML Reports** 面板，列出所有记住的项目的报告；DSH Go 里它出现在**全部功能 › 插件**和**当前对话 › 插件**；
 - **点一行就在沙箱 iframe 里预览**，也可以「新标签打开」；
 - **归档 / 恢复**报告，不删除任何文件；
 - 模型用 **`html_report`** 工具发布报告，插件自带 **`html-report` 技能**规定什么时候该写成 HTML、以及质量标准；
@@ -38,7 +39,7 @@ dsh plugin --profile web add github:jackhui1988/dsh-html-reports
 dsh plugin --profile web add link:/path/to/dsh-html-reports
 ```
 
-然后重启 Web 服务（常见安装是 `~/.local/bin/dsh-web-ensure.sh`，或你平时启动 `dsh web` 的方式）。重启后「报告」标签页出现在 Chat / 轨迹 / OKF 旁边，三个工具和技能在启动时注册。
+然后重启 Web 服务（常见安装是 `~/.local/bin/dsh-web-ensure.sh`，或你平时启动 `dsh web` 的方式）。重启后「报告」标签页出现在 Chat / 轨迹 / OKF 旁边，侧栏出现全局 **HTML Reports** 入口，工具和技能在启动时注册。
 
 ### 手工接入（不触发 pnpm 重装）
 
@@ -97,25 +98,46 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
 
 系统提示会让模型在发布后用 Markdown 链接把**绝对** `url` 发回来（聊天渲染会丢弃相对链接）。
 
-## 聊天里的链接与 DSH Go
+## 聊天里的链接、全局面板与 DSH Go
 
 - Web 聊天的 Markdown 只渲染绝对 `http(s)` 链接；相对路径
   `/html-reports/view?...` 会被安全过滤掉，所以工具返回的是绝对地址。
-- 在 **DSH Go** 里，回复中的绝对链接会在 App 内置浏览器打开。要直接看
-  「报告」标签页（列表/归档/预览），把 DSH Go 切到 **Web 模式**
-  （设置 › 界面 › Web，或在对话列表顶部「切换模式」）。宿主需要开着 DSH Web
-  且 `ds-harness-remote` 0.6.6 以上。
+- 侧栏的全局 **HTML Reports** 入口会列出所有记住的项目的报告；对话旁的
+  「报告」视图仍然只列当前项目。
+- 在 **DSH Go** 里，回复中的绝对链接在 **非 Web 模式** 就会用 App 内置浏览器打开，
+  **不需要切到 Web 模式**。
+- DSH Go 还会在**全部功能 › 插件**、以及对话里的**当前对话 › 插件**中列出
+  全局面板 **HTML Reports**；点进去就在 App 内（web island）打开报告列表。
+  这需要宿主装好 DSH Go 的 `dsh-go-bridge`，并且 App 能走 HTTP 连到宿主：
+  Tailscale 上的 SSH 主机可以；DSH Remote/中转主机不转发 `/dsh-go/*`，
+  那里只能用聊天链接。
+- 来自 SSH 隧道 / DSH Go web island 的 `127.0.0.1` origin 不会覆盖可路由的
+  origin（如 Tailscale IP），所以 App 重连换了本地端口后聊天链接仍然有效。
+  需要时也可以设 `publicBaseUrl` 强制基地址。
 - 右侧栏的 HTML 预览是沙箱化的（无存储），所以链接指向的是报告页面，而不是侧栏预览。插件自带的 `html-report` 技能（启动时注册）说明什么时候 HTML 比长段文字更合适，并给出质量要求：单文件自包含、内联 CSS/SVG、不依赖外网、可打印、适配深色模式。
+
+### DSH Go 宿主桥接
+
+插件本身只声明 web 面板（`main` + `sidebar.panellist`）和对话视图；DSH Go
+是通过它的 `dsh-go-bridge` 包发现这些的。SSH 主机上，从 DSH Go 仓库把桥接
+安装到宿主的 profile（`web`）一次即可（见 DSH Go 文档 *Hosts, install,
+fallbacks*）。之后 App 的**全部功能 › 插件**里就会出现 **HTML Reports**。
+聊天链接和普通的 DSH Web 界面不需要这个桥接。
 
 ## HTTP 路由
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /html-reports/list?session=…` | 标签页用的 `{ dir, exists, items[] }` |
-| `POST /html-reports/archive?session=…` | `{ rel, archived }` 切换索引里的归档标记 |
-| `GET /html-reports/view?rel=…&session=…` | 输出一份 HTML 文件 |
+| `GET /html-reports/list?session=…` | 对话标签页用的 `{ dir, exists, items[] }` |
+| `GET /html-reports/list?all=1` | 所有记住的项目的报告；每条带 `dir`、`project` |
+| `POST /html-reports/archive?session=…&dir=…` | `{ rel, archived }` 切换索引里的归档标记 |
+| `GET /html-reports/view?rel=…&session=…&dir=…` | 输出一份 HTML 文件 |
+| `POST /html-reports/save?rel=…&session=…&dir=…` | 保存提交 / 镜像 localStorage |
+| `GET /html-reports/data?rel=…&session=…&dir=…` | 读取保存的提交 / localStorage |
 
-`session` 是会话 id，宿主据此解析该会话的工作区目录；省略时用配置的目录或回落目录。
+`session` 是会话 id，宿主据此解析该会话的工作区目录；`dir` 显式指定一个
+报告目录，只接受该会话目录或已记住的项目目录（全局面板用它来区分同名报告）；
+`all=1` 聚合所有记住的项目目录。两者都省略时用配置的目录或回落目录。
 
 路由和 GUI 同源，所以相对链接即可打开。
 

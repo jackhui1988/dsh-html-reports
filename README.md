@@ -3,6 +3,7 @@
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that turns finished work into **browsable HTML reports**:
 
 - a **Reports** tab beside the conversation lists every `*.html` file in the **current project** (default `<workspace>/.dsh-html-reports`, recursively scanned, newest first);
+- a global **HTML Reports** entry in the sidebar lists reports from **every remembered project**; DSH Go shows this same panel under **All features › Plugins** and **Chat details › Plugins**;
 - **click a row to preview** it in a sandboxed iframe, or open it in a new tab;
 - **archive / restore** reports without deleting anything;
 - the model can publish a report with the **`html_report`** tool, and the bundled **`html-report` skill** tells it when and how;
@@ -38,7 +39,7 @@ From a local checkout / folder:
 dsh plugin --profile web add link:/path/to/dsh-html-reports
 ```
 
-Then restart the Web server (`~/.local/bin/dsh-web-ensure.sh` on a typical install, or however you launch `dsh web`). The Reports tab appears next to Chat / Trajectory / OKF; the three tools and the skill are registered at startup.
+Then restart the Web server (`~/.local/bin/dsh-web-ensure.sh` on a typical install, or however you launch `dsh web`). The Reports tab appears next to Chat / Trajectory / OKF, the global **HTML Reports** entry appears in the sidebar, and the tools and skill are registered at startup.
 
 ### Manual install (no pnpm reinstall)
 
@@ -101,28 +102,55 @@ reports and the Reports tab follows the conversation's project.
 
 The system prompt tells the model to reply with a Markdown link to the returned **absolute** `url` (the chat drops relative links).
 
-## Links in chat and DSH Go
+## Links in chat, the global panel, and DSH Go
 
 - The web chat renders only absolute `http(s)` links; a relative
   `/html-reports/view?...` link is removed by the Markdown sanitizer, so the
   tools return absolute URLs.
+- The global **HTML Reports** sidebar entry lists reports from every remembered
+  project directory. The conversation **Reports** view still lists the current
+  project only.
 - In **DSH Go**, an absolute link in a reply opens in the app's in-app browser.
-  To see the 「报告」 tab itself (with list, archive and preview), switch DSH Go to
-  **Web mode** (Settings › Interface › Web, or "Switch to Web" at the top of the
-  chat list). The host needs DSH Web running and `ds-harness-remote` 0.6.6+.
+  **Native mode is enough; no switch to Web mode is required.**
+- DSH Go also lists the global panel under **All features › Plugins** and, in a
+  chat, **Chat details › Plugins** → **HTML Reports**. Tapping it opens the
+  report list in an in-app web island. This needs DSH Go's `dsh-go-bridge`
+  installed on the host and an HTTP connection to it: an SSH host over
+  Tailscale works; a DSH Remote/relay host does not pass `/dsh-go/*`, so only
+  the chat links work there.
+- Loopback origins from an SSH tunnel (or DSH Go's web island) never overwrite
+  a routable origin such as the Tailscale IP, so chat links keep working after
+  the app reconnects on a different local port. Set `publicBaseUrl` to force
+  the base if needed.
 - Because the right-sidebar HTML preview is sandboxed (no storage), links are
   meant to open the report page, not the sidebar preview. The `html-report` skill (bundled, registered at startup) explains when HTML is a better deliverable than prose and sets the quality bar: one self-contained document, inline CSS/SVG, no network dependencies, print-friendly, dark-mode aware.
+
+### DSH Go host bridge
+
+The plugin itself declares the web panel (`main` + `sidebar.panellist`) and the
+conversation view; DSH Go discovers them through its `dsh-go-bridge` package.
+On an SSH host, install the bridge from the DSH Go checkout into the host's
+profile (`web`) once (see DSH Go's *Hosts, install, fallbacks*). The app then
+shows **HTML Reports** under All features › Plugins. The bridge is not needed
+for the chat links or for the normal DSH Web UI.
 
 ## HTTP routes
 
 | Route | Purpose |
 | --- | --- |
-| `GET /html-reports/list?session=…` | `{ dir, exists, items[] }` for the tab |
-| `POST /html-reports/archive?session=…` | `{ rel, archived }` toggles the index flag |
-| `GET /html-reports/view?rel=…&session=…` | Serves one HTML file |
+| `GET /html-reports/list?session=…` | `{ dir, exists, items[] }` for the conversation tab |
+| `GET /html-reports/list?all=1` | Reports from every remembered project; items carry `dir`, `project` |
+| `POST /html-reports/archive?session=…&dir=…` | `{ rel, archived }` toggles the index flag |
+| `GET /html-reports/view?rel=…&session=…&dir=…` | Serves one HTML file |
+| `POST /html-reports/save?rel=…&session=…&dir=…` | Saves submissions / mirrors localStorage |
+| `GET /html-reports/data?rel=…&session=…&dir=…` | Reads saved submissions / localStorage |
 
 `session` is the conversation id; the host resolves its workspace to the
-per-project directory. Omit it to use the configured/fallback directory.
+per-project directory. `dir` names one report directory explicitly and is
+accepted only when it is that session's directory or one of the remembered
+project directories (the global panel passes it to keep same-named reports
+apart). `all=1` aggregates those remembered directories. Omit both to use the
+configured/fallback directory.
 
 Routes live on the same origin as the GUI, so a relative link is enough.
 

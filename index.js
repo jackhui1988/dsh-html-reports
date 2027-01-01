@@ -10,7 +10,7 @@
  * own `lib/store.js`, so a plain `link:` install needs no build step.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import {
   DEFAULT_DIR_NAME,
@@ -53,6 +53,11 @@ export function normalizeOrigin(value) {
   } catch {
     return ''
   }
+}
+
+/** Loopback origins only mean something to the device that made the request. */
+export function isLoopbackOrigin(origin) {
+  return /^https?:\/\/(?:127\.\d+\.\d+\.\d+|localhost|\[::1\])(?::\d+)?$/i.test(origin)
 }
 
 function normalizeBaseUrl(value) {
@@ -111,6 +116,14 @@ export function recordOrigin(origin, sessionId = '') {
   const normalized = normalizeOrigin(origin)
   if (normalized === '') return ''
   const trimmed = typeof sessionId === 'string' ? sessionId.trim().slice(0, 200) : ''
+  // DSH Go opens SSH-host islands on a per-connection loopback forward. Never
+  // let that replace a routable origin (Tailscale IP / public URL): chat links
+  // must still work after the app reconnects on a different local port.
+  if (isLoopbackOrigin(normalized)) {
+    const routable = (lastOrigin !== '' && !isLoopbackOrigin(lastOrigin))
+      || (trimmed !== '' && seenOrigins.has(trimmed) && !isLoopbackOrigin(seenOrigins.get(trimmed)))
+    if (routable) return ''
+  }
   let changed = false
   if (normalized !== lastOrigin) {
     lastOrigin = normalized
@@ -207,8 +220,10 @@ export function contentSecurityPolicy(options = {}) {
 function bridgeScript(rel) {
   const literal = JSON.stringify(rel).replace(/<\//g, '<\\/')
   const js = `(function(){try{var REL=${literal};`
-    + `var SAVE='/html-reports/save?rel='+encodeURIComponent(REL);`
-    + `var DATA='/html-reports/data?rel='+encodeURIComponent(REL);`
+    + `var Q=new URLSearchParams(location.search);`
+    + `var X=(Q.get('session')?'&session='+encodeURIComponent(Q.get('session')):'')+(Q.get('dir')?'&dir='+encodeURIComponent(Q.get('dir')):'');`
+    + `var SAVE='/html-reports/save?rel='+encodeURIComponent(REL)+X;`
+    + `var DATA='/html-reports/data?rel='+encodeURIComponent(REL)+X;`
     + `function post(body){try{fetch(SAVE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),keepalive:true}).catch(function(){})}catch(e){}}`
     + `try{var xhr=new XMLHttpRequest();xhr.open('GET',DATA,false);xhr.send(null);if(xhr.status===200){var d=JSON.parse(xhr.responseText||'{}');var store=window.localStorage;var saved=(d&&d.localStorage)||{};for(var k in saved){try{if(store.getItem(k)===null)store.setItem(k,saved[k])}catch(e){}}}}catch(e){}`
     + `try{var proto=Storage.prototype;var set=proto.setItem;var rem=proto.removeItem;var clr=proto.clear;`
@@ -346,7 +361,7 @@ export function createTools(options) {
         ...record,
         url,
         relativeUrl,
-        hint: 'Reply with a Markdown link to the absolute `url` (the chat drops relative links); the report is also listed in the Web UI 「报告」 tab. In DSH Go the link opens in the app browser; DSH Go Web mode shows the tab.',
+        hint: 'Reply with a Markdown link to the absolute `url` (the chat drops relative links); the report is also listed in the Web UI 「报告」 view and the global HTML Reports panel (DSH Go: All features › Plugins). In DSH Go the absolute link opens in the app browser without switching to Web mode.',
       }
     },
   }
@@ -448,10 +463,11 @@ function systemPromptText(options) {
     ? `the configured directory ${options.configuredDir}`
     : 'a `.dsh-html-reports` subdirectory of the current project (the session workspace)'
   return [
-    `HTML reports (dsh-html-reports): the Web UI has a 「报告」 (Reports) tab that lists the HTML files in ${target}.`,
+    `HTML reports (dsh-html-reports): the Web UI has a 「报告」 (Reports) view for the conversation that lists the HTML files in ${target}, and a global HTML Reports panel (sidebar; DSH Go: All features › Plugins and Chat details › Plugins) that lists reports from every remembered project.`,
     'Use the html_report tool to publish a deliverable as one self-contained HTML document; it writes the file, indexes it and returns an absolute URL (the chat drops relative links).',
     'Prefer HTML over long prose for reports, dashboards, comparisons with tables and charts, and visual explainers. Keep it self-contained: inline CSS, inline SVG or data: images, no external network dependencies unless the user asks for them.',
-    'After publishing, reply with a Markdown link using the returned absolute `url` and mention that the report is also listed in the 报告 tab. In DSH Go the absolute link opens in the app browser; switching DSH Go to Web mode shows the 报告 tab.',
+    'After publishing, reply with a Markdown link using the returned absolute `url` and mention that the report is also listed in the 报告 view and the global HTML Reports panel.',
+    'In DSH Go the absolute link opens in the app browser without switching to Web mode; the global panel also appears under All features › Plugins when the host runs dsh-go-bridge.',
     'Reports are interactive by default: a page can persist data with window.DSHReports.submit(data) / .load(), and localStorage writes are mirrored to a sidecar <report>.data.json. Read answers with html_report_data.',
     'Other tools: html_report_list (list existing reports), html_report_archive (archive or restore one), html_report_data (read saved answers).',
   ].join('\n')
@@ -591,15 +607,74 @@ export function apply(ctx, config) {
       return { url, sessionId, dir: resolveDir(cwd) }
     }
 
+    /** Label one reports directory with the workspace it belongs to. */
+    const projectOf = (dir) => {
+      const absolute = resolve(dir)
+      const parent = basename(absolute) === options.dirName ? dirname(absolute) : absolute
+      return { project: basename(parent), projectDir: parent }
+    }
+
+    /**
+     * Accept an explicit `dir` only when it is the session's directory or one
+     * of the remembered report directories, so the API cannot read or archive
+     * arbitrary HTML files.
+     */
+    const requestedDir = async (req, base) => {
+      const raw = (base.url.searchParams.get('dir') ?? '').trim()
+      if (raw === '') return { dir: base.dir, explicit: false }
+      const known = await knownReportsDirs()
+      const candidate = resolve(raw)
+      const allowed = candidate === resolve(base.dir) || known.some(dir => resolve(dir) === candidate)
+      return allowed ? { dir: candidate, explicit: true } : { dir: base.dir, explicit: false }
+    }
+
     inner.effect(() => webServer.register({
       kind: 'exact',
       path: '/html-reports/list',
       handler: async (req, res) => {
         if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
         try {
-          const { dir, sessionId } = fromRequest(req)
-          void rememberReportsDir(dir)
-          sendJson(res, 200, { ...(await listReports(dir)), sessionId, interactive: options.isolate !== true })
+          const base = fromRequest(req)
+          const sessionId = base.sessionId
+          if (base.url.searchParams.get('all') === '1') {
+            const known = await knownReportsDirs()
+            const seen = new Set()
+            const dirs = []
+            for (const dir of [base.dir, ...known]) {
+              if (typeof dir !== 'string' || dir === '') continue
+              const absolute = resolve(dir)
+              if (seen.has(absolute)) continue
+              seen.add(absolute)
+              dirs.push(absolute)
+            }
+            const projects = []
+            const items = []
+            for (const dir of dirs) {
+              const listed = await listReports(dir)
+              if (!listed.exists) continue
+              void rememberReportsDir(dir)
+              const label = projectOf(dir)
+              projects.push({ dir, ...label, count: listed.items.length })
+              for (const item of listed.items) items.push({ ...item, dir, ...label })
+            }
+            items.sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+            sendJson(res, 200, {
+              mode: 'all',
+              dirs: projects,
+              items,
+              exists: projects.length > 0,
+              interactive: options.isolate !== true,
+              sessionId,
+            })
+            return
+          }
+          const target = await requestedDir(req, base)
+          void rememberReportsDir(target.dir)
+          sendJson(res, 200, {
+            ...(await listReports(target.dir)),
+            sessionId,
+            interactive: options.isolate !== true,
+          })
         } catch (error) {
           fail(res, statusOf(error), messageOf(error))
         }
@@ -612,10 +687,15 @@ export function apply(ctx, config) {
       handler: async (req, res) => {
         if ((req.method ?? 'GET') !== 'POST') return fail(res, 405, 'method not allowed')
         try {
-          const { dir } = fromRequest(req)
+          const base = fromRequest(req)
+          const target = await requestedDir(req, base)
           const body = await readJsonBody(req)
-          const record = await setArchived(dir, body.rel, body.archived !== false)
-          sendJson(res, 200, { ok: true, dir, ...record })
+          const known = await knownReportsDirs()
+          const found = await findReportDir(target.dir, body.rel, target.explicit ? [] : known)
+          if (found === null) throw Object.assign(new Error('report not found'), { status: 404 })
+          void rememberReportsDir(found)
+          const record = await setArchived(found, body.rel, body.archived !== false)
+          sendJson(res, 200, { ok: true, dir: found, ...record })
         } catch (error) {
           fail(res, statusOf(error), messageOf(error))
         }
@@ -634,9 +714,11 @@ export function apply(ctx, config) {
         }
         if ((req.method ?? 'GET') !== 'POST') return fail(res, 405, 'method not allowed')
         try {
-          const { dir, url } = fromRequest(req)
+          const base = fromRequest(req)
+          const target = await requestedDir(req, base)
+          const url = base.url
           const rel = url.searchParams.get('rel')
-          const found = await findReportDir(dir, rel, await knownReportsDirs())
+          const found = await findReportDir(target.dir, rel, target.explicit ? [] : await knownReportsDirs())
           if (found === null) throw Object.assign(new Error('report not found'), { status: 404 })
           void rememberReportsDir(found)
           const body = await readJsonBody(req, 2 * 1024 * 1024)
@@ -670,9 +752,11 @@ export function apply(ctx, config) {
         }
         if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
         try {
-          const { dir, url } = fromRequest(req)
+          const base = fromRequest(req)
+          const target = await requestedDir(req, base)
+          const url = base.url
           const rel = url.searchParams.get('rel')
-          const found = await findReportDir(dir, rel, await knownReportsDirs())
+          const found = await findReportDir(target.dir, rel, target.explicit ? [] : await knownReportsDirs())
           if (found === null) throw Object.assign(new Error('report not found'), { status: 404 })
           const stored = await readData(found, rel)
           const limitParam = Number(url.searchParams.get('limit'))
@@ -690,10 +774,12 @@ export function apply(ctx, config) {
       handler: async (req, res) => {
         if ((req.method ?? 'GET') !== 'GET') return fail(res, 405, 'method not allowed')
         try {
-          const { url, dir } = fromRequest(req)
+          const base = fromRequest(req)
+          const target = await requestedDir(req, base)
+          const url = base.url
           const rel = url.searchParams.get('rel')
           const known = await knownReportsDirs()
-          const found = await findReportDir(dir, rel, known)
+          const found = await findReportDir(target.dir, rel, target.explicit ? [] : known)
           if (found === null) throw Object.assign(new Error('report not found'), { status: 404 })
           void rememberReportsDir(found)
           const file = await readReportFile(found, rel)

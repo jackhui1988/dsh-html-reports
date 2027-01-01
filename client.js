@@ -16,6 +16,13 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useState } = React
 
     const NS = 'dsh-html-reports'
+    /**
+     * The sidebar/tab label. DSH Go matches web panels by the name DSH Web
+     * shows in its sidebar; if that name changed with the page language, an
+     * island opened from a differently-localized app could not find the panel.
+     * Keep this one string in every language; the in-panel heading is localized.
+     */
+    const PANEL_LABEL = 'HTML Reports'
     /** Bound after apply(): components read the plugin locale through this. */
     let t = (key) => key
     const LIST_URL = '/html-reports/list'
@@ -34,10 +41,12 @@ window.__ModuleLoader__.load({
       const origin = currentOrigin()
       return origin === '' ? '' : `&origin=${encodeURIComponent(origin)}`
     }
-    const viewUrl = (rel, sessionId) => `/html-reports/view?rel=${encodeURIComponent(rel)}${sessionQuery(sessionId)}${originQuery()}`
+    const dirQuery = (dir) => (typeof dir === 'string' && dir !== '' ? `&dir=${encodeURIComponent(dir)}` : '')
+    const viewUrl = (rel, sessionId, dir) => `/html-reports/view?rel=${encodeURIComponent(rel)}${sessionQuery(sessionId)}${dirQuery(dir)}${originQuery()}`
 
     const zh = {
       'tab.title': '报告',
+      'view.heading': '报告',
       'view.refresh': '刷新',
       'view.mode.active': '未归档',
       'view.mode.archived': '已归档',
@@ -55,9 +64,12 @@ window.__ModuleLoader__.load({
       'view.isolated': '静态预览（沙箱）',
       'view.error': '加载失败：',
       'view.count': '共 {count} 份',
+      'view.projects': '{count} 个项目',
+      'view.empty.all': '还没有报告。让模型用 html_report 写成 HTML，或把自包含的 HTML 文件放进任一项目的 .dsh-html-reports 目录。',
     }
     const en = {
       'tab.title': 'Reports',
+      'view.heading': 'Reports',
       'view.refresh': 'Refresh',
       'view.mode.active': 'Active',
       'view.mode.archived': 'Archived',
@@ -75,6 +87,8 @@ window.__ModuleLoader__.load({
       'view.isolated': 'Static (sandboxed)',
       'view.error': 'Failed to load: ',
       'view.count': '{count} reports',
+      'view.projects': '{count} projects',
+      'view.empty.all': 'No reports yet. Ask the model to publish one with html_report, or drop a self-contained HTML file into any project\'s .dsh-html-reports directory.',
     }
 
     const palette = {
@@ -251,14 +265,17 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function useReports(sessionId) {
-      const [state, setState] = useState({ loading: true, error: null, dir: '', exists: true, items: [], interactive: true })
+    const itemKey = (item) => `${typeof item?.dir === 'string' ? item.dir : ''}\u0000${item?.rel ?? ''}`
+
+    function useReports(sessionId, all = false) {
+      const [state, setState] = useState({ loading: true, error: null, dir: '', dirs: [], exists: true, items: [], interactive: true })
 
       const load = useCallback(async () => {
         setState(previous => ({ ...previous, loading: true, error: null }))
         try {
           const parts = []
-          if (typeof sessionId === 'string' && sessionId !== '') parts.push(`session=${encodeURIComponent(sessionId)}`)
+          if (all) parts.push('all=1')
+          else if (typeof sessionId === 'string' && sessionId !== '') parts.push(`session=${encodeURIComponent(sessionId)}`)
           if (currentOrigin() !== '') parts.push(`origin=${encodeURIComponent(currentOrigin())}`)
           const query = parts.length > 0 ? `?${parts.join('&')}` : ''
           const response = await fetch(`${LIST_URL}${query}`, { cache: 'no-store', credentials: 'same-origin' })
@@ -268,6 +285,7 @@ window.__ModuleLoader__.load({
             loading: false,
             error: null,
             dir: typeof data.dir === 'string' ? data.dir : '',
+            dirs: Array.isArray(data.dirs) ? data.dirs : [],
             exists: data.exists !== false,
             items: Array.isArray(data.items) ? data.items : [],
             interactive: data.interactive !== false,
@@ -275,35 +293,37 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setState(previous => ({ ...previous, loading: false, error: String(error?.message ?? error) }))
         }
-      }, [])
+      }, [all])
 
-      useEffect(() => { void load() }, [load, sessionId])
+      useEffect(() => { void load() }, [load, sessionId, all])
       return { state, load }
     }
 
-    function ReportRow({ item, selected, busy, sessionId, onSelect, onToggleArchive, t }) {
-      const meta = [formatDate(item.updatedAt), formatSize(item.size)].filter(Boolean).join('  ·  ')
+    function ReportRow({ item, selected, busy, sessionId, all, onSelect, onToggleArchive, t }) {
+      const meta = [all && typeof item.project === 'string' && item.project !== '' ? item.project : '', formatDate(item.updatedAt), formatSize(item.size)]
+        .filter(Boolean)
+        .join('  ·  ')
       return h('div', {
         role: 'button',
         tabIndex: 0,
         style: selected ? { ...styles.row, ...styles.rowSelected } : styles.row,
-        onClick: () => onSelect(item.rel),
+        onClick: () => onSelect(item),
         onKeyDown: (event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            onSelect(item.rel)
+            onSelect(item)
           }
         },
       },
         h('div', { style: styles.rowTop },
-          h('span', { style: styles.rowTitle, title: item.rel }, item.title || item.rel),
+          h('span', { style: styles.rowTitle, title: all ? `${item.project ?? ''}/${item.rel}` : item.rel }, item.title || item.rel),
           item.archived ? h('span', { style: styles.badge }, t('view.archivedBadge')) : null,
         ),
         h('div', { style: styles.rowMeta }, item.summary || item.rel),
         h('div', { style: styles.rowMeta }, meta),
         h('div', { style: { ...styles.rowMeta, display: 'flex', gap: '8px', marginTop: '2px' } },
           h('a', {
-            href: viewUrl(item.rel, sessionId),
+            href: viewUrl(item.rel, sessionId, item.dir),
             target: '_blank',
             rel: 'noreferrer noopener',
             style: { color: 'inherit', textDecoration: 'underline', opacity: 0.9 },
@@ -311,7 +331,7 @@ window.__ModuleLoader__.load({
           }, t('view.open')),
           h('button', {
             style: { ...styles.button, padding: '0 6px', fontSize: '11px' },
-            disabled: busy === item.rel,
+            disabled: busy === itemKey(item),
             onClick: (event) => {
               event.stopPropagation()
               onToggleArchive(item)
@@ -323,10 +343,11 @@ window.__ModuleLoader__.load({
 
     function ReportsView(props) {
       const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
-      const { state, load } = useReports(sessionId)
+      const all = props?.all === true
+      const { state, load } = useReports(sessionId, all)
       const [mode, setMode] = useState('active')
       const [query, setQuery] = useState('')
-      const [selectedRel, setSelectedRel] = useState(null)
+      const [selectedKey, setSelectedKey] = useState(null)
       const [busy, setBusy] = useState(null)
       const [notice, setNotice] = useState(null)
       const [tick, setTick] = useState(0)
@@ -335,22 +356,23 @@ window.__ModuleLoader__.load({
         const needle = query.trim().toLowerCase()
         return state.items
           .filter(item => (mode === 'all' ? true : mode === 'archived' ? item.archived : !item.archived))
-          .filter(item => needle === '' || `${item.title} ${item.rel} ${item.summary ?? ''}`.toLowerCase().includes(needle))
+          .filter(item => needle === '' || `${item.title} ${item.rel} ${item.summary ?? ''} ${item.project ?? ''} ${item.dir ?? ''}`.toLowerCase().includes(needle))
       }, [state.items, mode, query])
 
-      const selected = useMemo(() => items.find(item => item.rel === selectedRel) ?? null, [items, selectedRel])
+      const selected = useMemo(() => items.find(item => itemKey(item) === selectedKey) ?? null, [items, selectedKey])
 
       useEffect(() => {
-        if (selected !== null) return
-        setSelectedRel(items.length > 0 ? items[0].rel : null)
-      }, [items, selected])
+        if (selectedKey !== null && items.some(item => itemKey(item) === selectedKey)) return
+        setSelectedKey(items.length > 0 ? itemKey(items[0]) : null)
+      }, [items, selectedKey])
 
       const toggleArchive = useCallback(async (item) => {
-        setBusy(item.rel)
+        setBusy(itemKey(item))
         setNotice(null)
         try {
           const parts = []
           if (sessionId !== '') parts.push(`session=${encodeURIComponent(sessionId)}`)
+          if (typeof item.dir === 'string' && item.dir !== '') parts.push(`dir=${encodeURIComponent(item.dir)}`)
           if (currentOrigin() !== '') parts.push(`origin=${encodeURIComponent(currentOrigin())}`)
           const query = parts.length > 0 ? `?${parts.join('&')}` : ''
           const response = await fetch(`${ARCHIVE_URL}${query}`, {
@@ -370,13 +392,16 @@ window.__ModuleLoader__.load({
       }, [load])
 
       const countLabel = t('view.count').replace('{count}', String(items.length))
+      const projectsLabel = t('view.projects').replace('{count}', String(state.dirs.length))
       const showMissing = state.exists === false && state.items.length === 0
 
       return h('div', { style: styles.root },
         h('div', { style: styles.header },
-          h('h3', { style: styles.heading }, t('tab.title')),
+          h('h3', { style: styles.heading }, t('view.heading')),
           h('span', { style: styles.count }, countLabel),
-          h('span', { style: styles.dir, title: state.dir }, state.dir),
+          all
+            ? h('span', { style: styles.count }, projectsLabel)
+            : h('span', { style: styles.dir, title: state.dir }, state.dir),
           h('div', { style: styles.controls },
             h('select', {
               style: styles.select,
@@ -406,17 +431,20 @@ window.__ModuleLoader__.load({
             state.loading && state.items.length === 0 ? h('div', { style: styles.listEmpty }, t('view.loading')) : null,
             items.length === 0 && !state.loading
               ? h('div', { style: styles.listEmpty },
-                showMissing
-                  ? `${t('view.empty.missing')}${state.dir}`
-                  : mode === 'archived' ? t('view.empty.archived') : t('view.empty.active'))
+                all
+                  ? t('view.empty.all')
+                  : showMissing
+                    ? `${t('view.empty.missing')}${state.dir}`
+                    : mode === 'archived' ? t('view.empty.archived') : t('view.empty.active'))
               : null,
             items.map(item => h(ReportRow, {
-              key: item.rel,
+              key: itemKey(item),
               item,
-              selected: selected !== null && selected.rel === item.rel,
+              selected: selected !== null && itemKey(selected) === itemKey(item),
               busy,
+              all,
               sessionId,
-              onSelect: setSelectedRel,
+              onSelect: (chosen) => setSelectedKey(itemKey(chosen)),
               onToggleArchive: toggleArchive,
               t,
             })),
@@ -428,10 +456,10 @@ window.__ModuleLoader__.load({
                 h('div', { style: styles.previewBar },
                   h('span', { style: styles.previewTitle, title: selected.rel }, selected.title || selected.rel),
                   state.interactive ? null : h('span', { style: styles.badge }, t('view.isolated')),
-                  h('span', { style: styles.previewMeta }, [formatDate(selected.updatedAt), formatSize(selected.size)].filter(Boolean).join('  ·  ')),
+                  h('span', { style: styles.previewMeta }, [all ? selected.project : '', formatDate(selected.updatedAt), formatSize(selected.size)].filter(Boolean).join('  ·  ')),
                   h('div', { style: styles.previewActions },
                     h('a', {
-                      href: viewUrl(selected.rel, sessionId),
+                      href: viewUrl(selected.rel, sessionId, selected.dir),
                       target: '_blank',
                       rel: 'noreferrer noopener',
                       style: { ...styles.button, textDecoration: 'none' },
@@ -444,9 +472,9 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 h('iframe', {
-                  key: `${selected.rel}:${selected.mtime}:${tick}`,
+                  key: `${selected.dir ?? ''}:${selected.rel}:${selected.mtime}:${tick}`,
                   title: selected.title || selected.rel,
-                  src: `${viewUrl(selected.rel, sessionId)}&v=${encodeURIComponent(selected.mtime)}`,
+                  src: `${viewUrl(selected.rel, sessionId, selected.dir)}&v=${encodeURIComponent(selected.mtime)}`,
                   ...(state.interactive
                     ? {}
                     : { sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads' }),
@@ -458,18 +486,58 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function ReportsIcon({ size }) {
+      const edge = typeof size === 'number' && size > 0 ? size : 18
+      return h('svg', {
+        width: edge,
+        height: edge,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.7,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+        h('path', { d: 'M7 3h7l4 4v14H7z' }),
+        h('path', { d: 'M14 3v4h4' }),
+        h('path', { d: 'M9.5 12h6' }),
+        h('path', { d: 'M9.5 15.5h6' }),
+      )
+    }
+
+    /** Root-scope Reports page: the global panel has no conversation. */
+    function GlobalReportsView() {
+      return h(ReportsView, { all: true })
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-html-reports: dictionaries')
         t = ctx.locale.bind(NS)
 
+        // Global panel: sidebar entry + main page (root scope, no conversation).
+        // DSH Go lists this under All features › Plugins and, inside a chat,
+        // under Chat details › Plugins.
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: 'html-reports',
+          locale: NS,
+        }, GlobalReportsView))
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'html-reports',
+          order: 27,
+          label: () => PANEL_LABEL,
+          locale: NS,
+        }, ReportsIcon))
         ctx.slots.inject('conversation.view', () => ctx.slots.register({
           name: 'conversation.view',
           id: 'html-reports',
           order: 27,
           locale: NS,
-          label: () => t('tab.title'),
+          label: () => PANEL_LABEL,
         }, ReportsView))
       },
     }
