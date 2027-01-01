@@ -65,6 +65,7 @@ window.__ModuleLoader__.load({
       'view.error': '加载失败：',
       'view.count': '共 {count} 份',
       'view.projects': '{count} 个项目',
+      'view.back': '返回列表',
       'view.empty.all': '还没有报告。让模型用 html_report 写成 HTML，或把自包含的 HTML 文件放进任一项目的 .dsh-html-reports 目录。',
     }
     const en = {
@@ -88,6 +89,7 @@ window.__ModuleLoader__.load({
       'view.error': 'Failed to load: ',
       'view.count': '{count} reports',
       'view.projects': '{count} projects',
+      'view.back': 'Back to list',
       'view.empty.all': 'No reports yet. Ask the model to publish one with html_report, or drop a self-contained HTML file into any project\'s .dsh-html-reports directory.',
     }
 
@@ -267,6 +269,24 @@ window.__ModuleLoader__.load({
 
     const itemKey = (item) => `${typeof item?.dir === 'string' ? item.dir : ''}\u0000${item?.rel ?? ''}`
 
+    /** Phone-width DSH Go islands use a master/detail layout instead of two columns. */
+    function useNarrow() {
+      const [narrow, setNarrow] = useState(false)
+      useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+        const query = window.matchMedia('(max-width: 760px)')
+        const update = () => setNarrow(query.matches)
+        update()
+        if (typeof query.addEventListener === 'function') {
+          query.addEventListener('change', update)
+          return () => query.removeEventListener('change', update)
+        }
+        query.addListener?.(update)
+        return () => query.removeListener?.(update)
+      }, [])
+      return narrow
+    }
+
     function useReports(sessionId, all = false) {
       const [state, setState] = useState({ loading: true, error: null, dir: '', dirs: [], exists: true, items: [], interactive: true })
 
@@ -344,6 +364,7 @@ window.__ModuleLoader__.load({
     function ReportsView(props) {
       const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
       const all = props?.all === true
+      const narrow = useNarrow()
       const { state, load } = useReports(sessionId, all)
       const [mode, setMode] = useState('active')
       const [query, setQuery] = useState('')
@@ -362,9 +383,14 @@ window.__ModuleLoader__.load({
       const selected = useMemo(() => items.find(item => itemKey(item) === selectedKey) ?? null, [items, selectedKey])
 
       useEffect(() => {
-        if (selectedKey !== null && items.some(item => itemKey(item) === selectedKey)) return
+        const present = selectedKey !== null && items.some(item => itemKey(item) === selectedKey)
+        if (narrow) {
+          if (!present && selectedKey !== null) setSelectedKey(null)
+          return
+        }
+        if (present) return
         setSelectedKey(items.length > 0 ? itemKey(items[0]) : null)
-      }, [items, selectedKey])
+      }, [items, selectedKey, narrow])
 
       const toggleArchive = useCallback(async (item) => {
         setBusy(itemKey(item))
@@ -425,8 +451,10 @@ window.__ModuleLoader__.load({
           h('span', null, notice),
           h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: () => setNotice(null) }, '×'),
         ),
-        h('div', { style: styles.body },
-          h('div', { style: styles.listPane },
+        h('div', { style: narrow ? { ...styles.body, flexDirection: 'column' } : styles.body },
+          narrow && selected !== null ? null : h('div', {
+            style: narrow ? { ...styles.listPane, width: '100%', minWidth: 0, flex: 1 } : styles.listPane,
+          },
             state.error === null ? null : h('div', { style: { ...styles.listEmpty, color: '#c0553f' } }, `${t('view.error')}${state.error}`),
             state.loading && state.items.length === 0 ? h('div', { style: styles.listEmpty }, t('view.loading')) : null,
             items.length === 0 && !state.loading
@@ -449,11 +477,17 @@ window.__ModuleLoader__.load({
               t,
             })),
           ),
-          h('div', { style: styles.previewPane },
-            selected === null
-              ? h('div', { style: styles.placeholder }, t('view.select'))
-              : h(React.Fragment, null,
+          selected === null
+            ? (narrow ? null : h('div', { style: styles.previewPane },
+              h('div', { style: styles.placeholder }, t('view.select')),
+            ))
+            : h('div', { style: styles.previewPane },
+              h(React.Fragment, null,
                 h('div', { style: styles.previewBar },
+                  narrow ? h('button', {
+                    style: styles.button,
+                    onClick: () => setSelectedKey(null),
+                  }, t('view.back')) : null,
                   h('span', { style: styles.previewTitle, title: selected.rel }, selected.title || selected.rel),
                   state.interactive ? null : h('span', { style: styles.badge }, t('view.isolated')),
                   h('span', { style: styles.previewMeta }, [all ? selected.project : '', formatDate(selected.updatedAt), formatSize(selected.size)].filter(Boolean).join('  ·  ')),
@@ -466,7 +500,7 @@ window.__ModuleLoader__.load({
                     }, t('view.open')),
                     h('button', {
                       style: styles.button,
-                      disabled: busy === selected.rel,
+                      disabled: busy === itemKey(selected),
                       onClick: () => void toggleArchive(selected),
                     }, selected.archived ? t('view.restore') : t('view.archive')),
                   ),
@@ -481,7 +515,7 @@ window.__ModuleLoader__.load({
                   style: styles.frame,
                 }),
               ),
-          ),
+            ),
         ),
       )
     }
