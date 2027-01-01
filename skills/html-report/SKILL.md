@@ -30,17 +30,20 @@ for Markdown.
 3. Call `html_report` with `{ title, summary, html }`. The tool writes
    `<project>/.dsh-html-reports/<slug>.html` (unless the deployment configures
    another directory), updates the index, and returns
-   `{ rel, url, path, size, created }`.
-4. Reply with a Markdown link to the returned `url` and mention that the report
-   is also listed in the 报告 tab.
-5. To revise a report, call `html_report` again with the same title
+   `{ rel, url, relativeUrl, path, size, created }`, where `url` is absolute.
+4. Reply with a Markdown link to the returned **absolute** `url` and mention
+   that the report is also listed in the 报告 tab. The chat drops relative links
+   (`/html-reports/...`), so use `url`, never `relativeUrl`.
+5. In **DSH Go**, an absolute link opens in the app's browser tab. To see the
+   报告 tab itself, switch DSH Go to **Web mode** (Settings › Interface › Web).
+6. To revise a report, call `html_report` again with the same title
    (overwrite defaults to true). Use `filename` when the title should not drive
    the file name.
 
 ## Quality bar
 
 - **Self-contained**: inline CSS, inline SVG, `data:` images. No CDN, no fonts,
-  no trackers, no network calls (the preview blocks them by default).
+  no trackers, no network calls (external assets are blocked by default).
 - **Readable**: system font stack, comfortable line height, max width for prose,
   monospace only for code or numbers.
 - **Structured**: TL;DR box at the top, a table of contents for long reports,
@@ -52,8 +55,8 @@ for Markdown.
 - **Print**: add an `@media print` block (page breaks between sections, hide
   navigation).
 - **Themes**: support `prefers-color-scheme: dark` with CSS variables.
-- **Security**: no cookies, no localStorage of secrets, no external beacons,
-  no `window.parent` access (the preview is sandboxed).
+- **Security**: no cookies, no localStorage of secrets, no external beacons.
+  Reports run same-origin in interactive mode; keep published pages trustworthy.
 
 ## Saving data (questionnaires, labelers, forms)
 

@@ -17,6 +17,9 @@
 #   isolate              true serves reports in an opaque-origin sandbox:
 #                        no storage, no network, no saving (default false)
 #   injectBridge         false skips the DSHReports/localStorage bridge (default true)
+#   publicBaseUrl        absolute base for report links returned to the model
+#                        (default: the origin learned from the browser that opened
+#                        the Reports tab, persisted in $DSH_HOME/html-reports-origins.json)
 #
 # Since 0.1.1 the default is per project: <session cwd>/<dirName>, so each
 # workspace keeps its own reports and the 「报告」 tab follows the conversation.

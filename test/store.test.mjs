@@ -25,7 +25,16 @@ import {
   listReports,
   putReport,
 } from '../lib/store.js'
-import { contentSecurityPolicy, createTools, injectBridge, withSession } from '../index.js'
+import {
+  absoluteUrl,
+  contentSecurityPolicy,
+  createTools,
+  injectBridge,
+  normalizeOrigin,
+  originFor,
+  recordOrigin,
+  withSession,
+} from '../index.js'
 
 let root
 let testHome
@@ -281,6 +290,36 @@ test('tool urls carry the session id', async () => {
     const listed = await tools[1].execute({}, exec)
     assert.ok(listed.items.length > 0)
     assert.ok(listed.items.every(item => item.url.endsWith('&session=session-abc')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('report links become absolute from the learned browser origin', async () => {
+  assert.equal(normalizeOrigin('http://100.82.250.0:3080/html-reports/view?rel=x'), 'http://100.82.250.0:3080')
+  assert.equal(normalizeOrigin('javascript:alert(1)'), '')
+  assert.equal(
+    absoluteUrl('/html-reports/view?rel=a.html', 'http://100.82.250.0:3080/'),
+    'http://100.82.250.0:3080/html-reports/view?rel=a.html',
+  )
+  assert.equal(absoluteUrl('http://example.test/x', 'http://100.82.250.0:3080'), 'http://example.test/x')
+  assert.equal(absoluteUrl('/html-reports/view?rel=a.html', ''), '/html-reports/view?rel=a.html')
+
+  recordOrigin('http://100.82.250.0:3080/', 'session-abs-1')
+  assert.equal(originFor('session-abs-1'), 'http://100.82.250.0:3080')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-html-reports-abs-'))
+  try {
+    const tools = createTools({ dir, maxBytes: 1024 * 1024, baseUrlFor: (sid) => originFor(sid) })
+    const exec = { agent: { id: 'session-abs-1', session: { header: { cwd: dir } } } }
+    const published = await tools[0].execute({ title: 'Absolute report', html: '<title>abs</title>' }, exec)
+    assert.equal(
+      published.url,
+      'http://100.82.250.0:3080/html-reports/view?rel=absolute-report.html&session=session-abs-1',
+    )
+    assert.equal(published.relativeUrl, '/html-reports/view?rel=absolute-report.html&session=session-abs-1')
+    const listed = await tools[1].execute({}, exec)
+    assert.ok(listed.items[0].url.startsWith('http://100.82.250.0:3080/html-reports/view?rel='))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

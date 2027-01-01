@@ -9,12 +9,14 @@
  * The plugin has no runtime dependencies: it imports Node built-ins plus its
  * own `lib/store.js`, so a plain `link:` install needs no build step.
  */
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import {
   DEFAULT_DIR_NAME,
   appendSubmission,
   clearLocalStorage,
+  dshHome,
   findReportDir,
   knownReportsDirs,
   listReports,
@@ -34,6 +36,114 @@ export { resolveReportsDir, resolveSessionDir } from './lib/store.js'
 
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 const SKILL_URL = new URL('./skills/html-report/SKILL.md', import.meta.url)
+const MAX_SEEN_ORIGINS = 200
+
+/** Per-session browser origins that opened the Reports tab, plus one global last origin. */
+const seenOrigins = new Map()
+let lastOrigin = ''
+let originsLoaded = false
+
+/** Validate one http(s) origin (`scheme://host[:port]`), else ''. */
+export function normalizeOrigin(value) {
+  if (typeof value !== 'string' || value.trim() === '') return ''
+  try {
+    const url = new URL(value.trim())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    return url.origin
+  } catch {
+    return ''
+  }
+}
+
+function normalizeBaseUrl(value) {
+  if (typeof value !== 'string' || value.trim() === '') return ''
+  try {
+    const url = new URL(value.trim())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    const pathname = url.pathname.replace(/\/+$/, '')
+    return `${url.origin}${pathname === '/' ? '' : pathname}`
+  } catch {
+    return ''
+  }
+}
+
+function originsPath() {
+  return join(dshHome(), 'html-reports-origins.json')
+}
+
+function loadOrigins() {
+  if (originsLoaded) return
+  originsLoaded = true
+  try {
+    const parsed = JSON.parse(readFileSync(originsPath(), 'utf8'))
+    if (parsed === null || typeof parsed !== 'object') return
+    if (typeof parsed.last === 'string') lastOrigin = normalizeOrigin(parsed.last)
+    if (parsed.sessions !== null && typeof parsed.sessions === 'object') {
+      for (const [sid, value] of Object.entries(parsed.sessions)) {
+        if (seenOrigins.size >= MAX_SEEN_ORIGINS) break
+        const normalized = normalizeOrigin(value)
+        if (normalized !== '') seenOrigins.set(sid, normalized)
+      }
+    }
+  } catch {
+    // no remembered origins yet
+  }
+}
+
+function saveOrigins() {
+  try {
+    const file = originsPath()
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, `${JSON.stringify({ version: 1, last: lastOrigin, sessions: Object.fromEntries(seenOrigins) }, null, 2)}\n`, 'utf8')
+    renameSync(tmp, file)
+  } catch {
+    // best effort
+  }
+}
+
+/**
+ * Remember the origin a Web GUI or DSH Go Web-mode page used, so report links
+ * returned to the model are absolute and clickable in chat.
+ */
+export function recordOrigin(origin, sessionId = '') {
+  loadOrigins()
+  const normalized = normalizeOrigin(origin)
+  if (normalized === '') return ''
+  const trimmed = typeof sessionId === 'string' ? sessionId.trim().slice(0, 200) : ''
+  let changed = false
+  if (normalized !== lastOrigin) {
+    lastOrigin = normalized
+    changed = true
+  }
+  if (trimmed !== '' && seenOrigins.get(trimmed) !== normalized) {
+    if (!seenOrigins.has(trimmed) && seenOrigins.size >= MAX_SEEN_ORIGINS) {
+      const oldest = seenOrigins.keys().next().value
+      if (oldest !== undefined) seenOrigins.delete(oldest)
+    }
+    seenOrigins.set(trimmed, normalized)
+    changed = true
+  }
+  if (changed) saveOrigins()
+  return normalized
+}
+
+/** The origin to prefix report links with for one session, or ''. */
+export function originFor(sessionId) {
+  loadOrigins()
+  const trimmed = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (trimmed !== '' && seenOrigins.has(trimmed)) return seenOrigins.get(trimmed)
+  return lastOrigin
+}
+
+/** Make a report URL absolute against a base URL; an already-absolute URL is unchanged. */
+export function absoluteUrl(url, base) {
+  if (typeof url !== 'string' || url === '') return ''
+  if (/^https?:\/\//i.test(url)) return url
+  const normalizedBase = normalizeBaseUrl(base)
+  if (normalizedBase === '') return url
+  return `${normalizedBase}${url.startsWith('/') ? '' : '/'}${url}`
+}
 
 /**
  * Resolve plugin config into the values the host half uses.
@@ -48,6 +158,7 @@ function readOptions(config = {}) {
     allowExternalAssets: config.allowExternalAssets === true,
     isolate: config.isolate === true,
     injectBridge: config.injectBridge !== false,
+    publicBaseUrl: normalizeBaseUrl(config.publicBaseUrl ?? process.env.HTML_REPORTS_BASE_URL ?? ''),
   }
 }
 
@@ -189,6 +300,7 @@ export function createTools(options) {
   const resolveDir = typeof options.resolveDir === 'function'
     ? options.resolveDir
     : () => options.dir
+  const baseUrlFor = typeof options.baseUrlFor === 'function' ? options.baseUrlFor : () => ''
   // The tool runtime accepts a JSON Schema subset: an object root with no
   // property constraints is the supported "any JSON object" declaration.
   const output = {
@@ -199,7 +311,7 @@ export function createTools(options) {
   const publish = {
     name: 'html_report',
     description:
-      'Publish a self-contained HTML report to the Web UI Reports tab. Writes a single .html file into the current project\'s reports directory (`.dsh-html-reports` inside the session workspace unless configured otherwise), indexes it (title, summary, timestamp) and returns a relative URL plus the absolute path. Use this for deliverables that benefit from layout, tables or charts (analysis reports, dashboards, comparisons, visual explainers) instead of long chat prose. The file must be one complete HTML document with inline CSS and no external dependencies unless the user asks otherwise.',
+      'Publish a self-contained HTML report to the Web UI Reports tab. Writes a single .html file into the current project\'s reports directory (`.dsh-html-reports` inside the session workspace unless configured otherwise), indexes it (title, summary, timestamp) and returns an absolute URL (plus a relative url and the absolute path). Use this for deliverables that benefit from layout, tables or charts (analysis reports, dashboards, comparisons, visual explainers) instead of long chat prose. The file must be one complete HTML document with inline CSS and no external dependencies unless the user asks otherwise.',
     parameters: {
       type: 'object',
       properties: {
@@ -226,12 +338,15 @@ export function createTools(options) {
         sessionId,
         maxBytes,
       })
+      const relativeUrl = withSession(record.url, sessionId)
+      const url = absoluteUrl(relativeUrl, baseUrlFor(sessionId))
       return {
         ok: true,
         dir,
         ...record,
-        url: withSession(record.url, sessionId),
-        hint: 'Reply with a Markdown link to `url`; the report is also listed in the Web UI 「报告」 tab.',
+        url,
+        relativeUrl,
+        hint: 'Reply with a Markdown link to the absolute `url` (the chat drops relative links); the report is also listed in the Web UI 「报告」 tab. In DSH Go the link opens in the app browser; DSH Go Web mode shows the tab.',
       }
     },
   }
@@ -266,7 +381,7 @@ export function createTools(options) {
           rel: item.rel,
           title: item.title,
           summary: item.summary,
-          url: withSession(item.url, sessionId),
+          url: absoluteUrl(withSession(item.url, sessionId), baseUrlFor(sessionId)),
           size: item.size,
           updatedAt: item.updatedAt,
           archived: item.archived,
@@ -334,9 +449,9 @@ function systemPromptText(options) {
     : 'a `.dsh-html-reports` subdirectory of the current project (the session workspace)'
   return [
     `HTML reports (dsh-html-reports): the Web UI has a 「报告」 (Reports) tab that lists the HTML files in ${target}.`,
-    'Use the html_report tool to publish a deliverable as one self-contained HTML document; it writes the file, indexes it and returns a relative URL.',
+    'Use the html_report tool to publish a deliverable as one self-contained HTML document; it writes the file, indexes it and returns an absolute URL (the chat drops relative links).',
     'Prefer HTML over long prose for reports, dashboards, comparisons with tables and charts, and visual explainers. Keep it self-contained: inline CSS, inline SVG or data: images, no external network dependencies unless the user asks for them.',
-    'After publishing, reply with a Markdown link to the returned URL and mention that the report is also listed in the 报告 tab.',
+    'After publishing, reply with a Markdown link using the returned absolute `url` and mention that the report is also listed in the 报告 tab. In DSH Go the absolute link opens in the app browser; switching DSH Go to Web mode shows the 报告 tab.',
     'Reports are interactive by default: a page can persist data with window.DSHReports.submit(data) / .load(), and localStorage writes are mirrored to a sidecar <report>.data.json. Read answers with html_report_data.',
     'Other tools: html_report_list (list existing reports), html_report_archive (archive or restore one), html_report_data (read saved answers).',
   ].join('\n')
@@ -378,7 +493,21 @@ function loadSkill() {
  */
 export function apply(ctx, config) {
   const options = readOptions(config ?? {})
+  loadOrigins()
   const resolveDir = (cwd) => dirFor(options, cwd)
+  let advertisedOrigin = ''
+  let bindOrigin = () => ''
+  ctx.inject(['webApp'], (inner) => {
+    try {
+      advertisedOrigin = normalizeOrigin(inner.webApp?.getAdvertisedUrl?.()) || advertisedOrigin
+    } catch {
+      // optional service
+    }
+  })
+  const baseUrlFor = (sessionId) => {
+    if (options.publicBaseUrl !== '') return options.publicBaseUrl
+    return originFor(sessionId) || advertisedOrigin || bindOrigin()
+  }
 
   ctx.provide('htmlReports', {
     resolveDir,
@@ -388,7 +517,7 @@ export function apply(ctx, config) {
   })
 
   ctx.inject(['tools'], (inner) => {
-    for (const tool of createTools({ resolveDir, maxBytes: options.maxBytes })) {
+    for (const tool of createTools({ resolveDir, maxBytes: options.maxBytes, baseUrlFor })) {
       inner.effect(() => inner.tools.register(tool))
     }
   })
@@ -415,10 +544,41 @@ export function apply(ctx, config) {
   ctx.inject(['webServer', 'agents'], (inner) => {
     const webServer = inner.webServer
     const agents = inner.agents
+    bindOrigin = () => {
+      try {
+        return normalizeOrigin(webServer.getOrigin())
+      } catch {
+        return ''
+      }
+    }
     /** Resolve the request's session workspace to a reports directory. */
     const fromRequest = (req) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const sessionId = (url.searchParams.get('session') ?? '').trim()
+      // Learn the browser origin (Web GUI, DSH Go Web mode) so chat links are absolute.
+      let origin = normalizeOrigin(url.searchParams.get('origin') ?? '')
+      if (origin === '') origin = normalizeOrigin(String(req.headers.origin ?? ''))
+      if (origin === '') {
+        const referer = typeof req.headers.referer === 'string' ? req.headers.referer : ''
+        if (referer !== '') {
+          try {
+            origin = normalizeOrigin(new URL(referer).origin)
+          } catch {
+            // ignore malformed referer
+          }
+        }
+      }
+      if (origin === '') {
+        const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : ''
+        const forwardedProto = typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : 'http'
+        if (forwardedHost !== '') origin = normalizeOrigin(`${forwardedProto}://${forwardedHost}`)
+      }
+      if (origin === '') {
+        const host = typeof req.headers.host === 'string' ? req.headers.host : ''
+        const loopback = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?$/i.test(host)
+        if (host !== '' && !loopback) origin = normalizeOrigin(`http://${host}`)
+      }
+      if (origin !== '') recordOrigin(origin, sessionId)
       let agent
       if (sessionId !== '') {
         try {

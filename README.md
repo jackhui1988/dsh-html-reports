@@ -12,12 +12,11 @@ No runtime dependencies, no build step: `index.js` and `client.js` are the shipp
 
 ## Requirements
 
-- DeepSeek Harness (`dsh`) **0.2.x or 0.3.x**: the package declares
-  `engines.dsh: ">=0.2.1-rc.2 <0.4.0"`.
-- Tested end to end on **0.2.1-rc.2** (production instance) and **0.3.0-rc.2**
-  (dev instance): the Reports tab, the three data tools, the interactive
-  `DSHReports` bridge, per-project report directories, saving submissions and
-  reading them back all work on both versions.
+- DeepSeek Harness (`dsh`) **0.2.x, 0.3.x or 0.4.x**: the package declares
+  `engines.dsh: ">=0.2.1-rc.2 <0.5.0"`.
+- Tested end to end on **0.2.1-rc.2**, **0.3.0-rc.2** and **0.4.0-rc.1**: the
+  Reports tab, the data tools, the interactive `DSHReports` bridge, per-project
+  report directories, saving submissions and reading them back all work.
 
 ## Install
 
@@ -55,7 +54,7 @@ If you keep a heavily patched profile and do not want a dependency reinstall, wi
        - id: html-reports
          name: dsh-html-reports
          config:
-           reportsDir: /data/projects/web_report
+           dirName: .dsh-html-reports
    ```
 
 4. Restart the Web server.
@@ -74,6 +73,7 @@ reports and the Reports tab follows the conversation's project.
     maxBytes: 8388608             # largest accepted html_report payload (8 MiB)
     allowExternalAssets: false    # true lets previews load remote CSS/JS/images
     isolate: false                # true: sandboxed static only (no storage/network)
+    # publicBaseUrl: http://100.82.250.0:3080  # force the base of chat links
 ```
 
 - `reportsDir` (or the `HTML_REPORTS_DIR` environment variable) overrides the
@@ -84,17 +84,34 @@ reports and the Reports tab follows the conversation's project.
 - A session without a workspace falls back to `$DSH_HOME/html-reports`.
 - The directory is created on the first publish; until then the tab shows the
   resolved path.
+- `publicBaseUrl` (or `HTML_REPORTS_BASE_URL`) forces the absolute base URL
+  used in report links returned to the model. Without it the plugin learns the
+  origin from the browser that opened the Reports tab (persisted in
+  `$DSH_HOME/html-reports-origins.json`) and falls back to the advertised GUI
+  URL.
 
 ## Tools
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `html_report` | `title`, `html`, `summary?`, `filename?`, `overwrite?` | Writes one HTML file, indexes it, returns `{ rel, url, path, size, created }`. Overwrites the same file stem by default; pass `overwrite: false` to keep both. |
+| `html_report` | `title`, `html`, `summary?`, `filename?`, `overwrite?` | Writes one HTML file, indexes it, returns `{ rel, url, relativeUrl, path, size, created }` (absolute `url`). Overwrites the same file stem by default; pass `overwrite: false` to keep both. |
 | `html_report_list` | `archived?`, `limit?` | Lists reports (newest first) with `url`, size, timestamps and archive state. |
 | `html_report_archive` | `rel`, `archived?` | Archives (`true`, default) or restores a report; the file stays on disk. |
 | `html_report_data` | `rel`, `limit?` | Reads the report's saved data: questionnaire submissions and mirrored localStorage. |
 
-The system prompt tells the model to reply with a Markdown link to the returned `url`. The `html-report` skill (bundled, registered at startup) explains when HTML is a better deliverable than prose and sets the quality bar: one self-contained document, inline CSS/SVG, no network dependencies, print-friendly, dark-mode aware.
+The system prompt tells the model to reply with a Markdown link to the returned **absolute** `url` (the chat drops relative links).
+
+## Links in chat and DSH Go
+
+- The web chat renders only absolute `http(s)` links; a relative
+  `/html-reports/view?...` link is removed by the Markdown sanitizer, so the
+  tools return absolute URLs.
+- In **DSH Go**, an absolute link in a reply opens in the app's in-app browser.
+  To see the 「报告」 tab itself (with list, archive and preview), switch DSH Go to
+  **Web mode** (Settings › Interface › Web, or "Switch to Web" at the top of the
+  chat list). The host needs DSH Web running and `ds-harness-remote` 0.6.6+.
+- Because the right-sidebar HTML preview is sandboxed (no storage), links are
+  meant to open the report page, not the sidebar preview. The `html-report` skill (bundled, registered at startup) explains when HTML is a better deliverable than prose and sets the quality bar: one self-contained document, inline CSS/SVG, no network dependencies, print-friendly, dark-mode aware.
 
 ## HTTP routes
 

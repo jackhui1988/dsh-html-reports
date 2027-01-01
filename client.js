@@ -20,8 +20,21 @@ window.__ModuleLoader__.load({
     let t = (key) => key
     const LIST_URL = '/html-reports/list'
     const ARCHIVE_URL = '/html-reports/archive'
+    const currentOrigin = () => {
+      try {
+        return typeof window !== 'undefined' && window.location && typeof window.location.origin === 'string'
+          ? window.location.origin
+          : ''
+      } catch {
+        return ''
+      }
+    }
     const sessionQuery = (sessionId) => (typeof sessionId === 'string' && sessionId !== '' ? `&session=${encodeURIComponent(sessionId)}` : '')
-    const viewUrl = (rel, sessionId) => `/html-reports/view?rel=${encodeURIComponent(rel)}${sessionQuery(sessionId)}`
+    const originQuery = () => {
+      const origin = currentOrigin()
+      return origin === '' ? '' : `&origin=${encodeURIComponent(origin)}`
+    }
+    const viewUrl = (rel, sessionId) => `/html-reports/view?rel=${encodeURIComponent(rel)}${sessionQuery(sessionId)}${originQuery()}`
 
     const zh = {
       'tab.title': '报告',
@@ -244,7 +257,10 @@ window.__ModuleLoader__.load({
       const load = useCallback(async () => {
         setState(previous => ({ ...previous, loading: true, error: null }))
         try {
-          const query = typeof sessionId === 'string' && sessionId !== '' ? `?session=${encodeURIComponent(sessionId)}` : ''
+          const parts = []
+          if (typeof sessionId === 'string' && sessionId !== '') parts.push(`session=${encodeURIComponent(sessionId)}`)
+          if (currentOrigin() !== '') parts.push(`origin=${encodeURIComponent(currentOrigin())}`)
+          const query = parts.length > 0 ? `?${parts.join('&')}` : ''
           const response = await fetch(`${LIST_URL}${query}`, { cache: 'no-store', credentials: 'same-origin' })
           if (!response.ok) throw new Error(`HTTP ${response.status}`)
           const data = await response.json()
@@ -333,7 +349,10 @@ window.__ModuleLoader__.load({
         setBusy(item.rel)
         setNotice(null)
         try {
-          const query = sessionId === '' ? '' : `?session=${encodeURIComponent(sessionId)}`
+          const parts = []
+          if (sessionId !== '') parts.push(`session=${encodeURIComponent(sessionId)}`)
+          if (currentOrigin() !== '') parts.push(`origin=${encodeURIComponent(currentOrigin())}`)
+          const query = parts.length > 0 ? `?${parts.join('&')}` : ''
           const response = await fetch(`${ARCHIVE_URL}${query}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

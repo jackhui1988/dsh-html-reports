@@ -12,10 +12,10 @@
 
 ## 环境要求
 
-- DeepSeek Harness（`dsh`）**0.2.x 或 0.3.x**：包内声明
-  `engines.dsh: ">=0.2.1-rc.2 <0.4.0"`。
-- 已端到端实测：**0.2.1-rc.2**（生产实例）与 **0.3.0-rc.2**（dev 实例）。
-  两个版本上「报告」标签页、数据工具、交互式 `DSHReports` 桥、按项目目录、
+- DeepSeek Harness（`dsh`）**0.2.x、0.3.x 或 0.4.x**：包内声明
+  `engines.dsh: ">=0.2.1-rc.2 <0.5.0"`。
+- 已端到端实测：**0.2.1-rc.2**、**0.3.0-rc.2** 与 **0.4.0-rc.1**。
+  「报告」标签页、数据工具、交互式 `DSHReports` 桥、按项目目录、
   提交保存与读取都正常。
 
 ## 安装
@@ -54,7 +54,7 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
        - id: html-reports
          name: dsh-html-reports
          config:
-           reportsDir: /data/projects/web_report
+           dirName: .dsh-html-reports
    ```
 
 4. 重启 Web 服务。
@@ -73,6 +73,7 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
     maxBytes: 8388608             # html_report 接受的单份上限（8 MiB）
     allowExternalAssets: false    # true 时预览页可加载外网 CSS/JS/图片
     isolate: false                # true：只做沙箱静态预览（无存储、无网络）
+    # publicBaseUrl: http://100.82.250.0:3080  # 强制聊天链接的基地址
 ```
 
 - `reportsDir`（或环境变量 `HTML_REPORTS_DIR`）覆盖按项目的默认值，回到所有
@@ -81,17 +82,30 @@ dsh plugin --profile web add link:/path/to/dsh-html-reports
 - `dirName` 改每个会话工作区下创建的子目录名。
 - 没有工作区的会话回落到 `$DSH_HOME/html-reports`。
 - 目录在第一次发布时自动创建；之前标签页会显示解析后的路径。
+- `publicBaseUrl`（或 `HTML_REPORTS_BASE_URL`）强制模型拿到的报告链接基地址。
+  不设时插件会从打开「报告」标签页的浏览器学习 origin（持久化在
+  `$DSH_HOME/html-reports-origins.json`），再回落到声明的 GUI URL。
 
 ## 工具
 
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
-| `html_report` | `title`、`html`、`summary?`、`filename?`、`overwrite?` | 写一份 HTML、登记进索引，返回 `{ rel, url, path, size, created }`。默认覆盖同名文件；`overwrite: false` 则保留两份。 |
+| `html_report` | `title`、`html`、`summary?`、`filename?`、`overwrite?` | 写一份 HTML、登记进索引，返回 `{ rel, url, relativeUrl, path, size, created }`（`url` 为绝对地址）。默认覆盖同名文件；`overwrite: false` 则保留两份。 |
 | `html_report_list` | `archived?`、`limit?` | 列出报告（新的在前），带 `url`、大小、时间与归档状态。 |
 | `html_report_archive` | `rel`、`archived?` | 归档（默认 `true`）或恢复；文件始终留在磁盘上。 |
 | `html_report_data` | `rel`、`limit?` | 读取该报告保存的数据：问卷提交与镜像的 localStorage。 |
 
-系统提示会让模型在发布后用 Markdown 链接把 `url` 发回来。插件自带的 `html-report` 技能（启动时注册）说明什么时候 HTML 比长段文字更合适，并给出质量要求：单文件自包含、内联 CSS/SVG、不依赖外网、可打印、适配深色模式。
+系统提示会让模型在发布后用 Markdown 链接把**绝对** `url` 发回来（聊天渲染会丢弃相对链接）。
+
+## 聊天里的链接与 DSH Go
+
+- Web 聊天的 Markdown 只渲染绝对 `http(s)` 链接；相对路径
+  `/html-reports/view?...` 会被安全过滤掉，所以工具返回的是绝对地址。
+- 在 **DSH Go** 里，回复中的绝对链接会在 App 内置浏览器打开。要直接看
+  「报告」标签页（列表/归档/预览），把 DSH Go 切到 **Web 模式**
+  （设置 › 界面 › Web，或在对话列表顶部「切换模式」）。宿主需要开着 DSH Web
+  且 `ds-harness-remote` 0.6.6 以上。
+- 右侧栏的 HTML 预览是沙箱化的（无存储），所以链接指向的是报告页面，而不是侧栏预览。插件自带的 `html-report` 技能（启动时注册）说明什么时候 HTML 比长段文字更合适，并给出质量要求：单文件自包含、内联 CSS/SVG、不依赖外网、可打印、适配深色模式。
 
 ## HTTP 路由
 
